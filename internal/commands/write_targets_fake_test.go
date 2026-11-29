@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -34,6 +35,14 @@ import (
 //     literal are folder targets carrying the normalized path and no id
 //     (:148-158, Site.FolderWriteScope sites.go :113-125, NormalizeFolder
 //     folders.go :384-404); the root and a `..` path declare nothing;
+//   - in an organization whose files moved into Folders, each folder target is
+//     resolved as the publish resolves it (resolveFolderWriteTargets): its
+//     first segment names a Folder by id or by name in the request's feature,
+//     compared case-insensitively, whoever can see it; the target carries the
+//     Folder's id and feature, or a refusal, and is missing, in the request's
+//     feature, when it names by name no Folder of it (fakeResolveFolders). A
+//     renamed Folder is found through the stored address of the workflow the
+//     request names (fakeFolder.StoredBy);
 //   - a table or codex id is resolved against the caller's reach: readable
 //     ones carry targetFeatureID, targetName, targetTableKind and — for a
 //     workflow's output — ownerWorkflowID and logicalName (:183-219); an
@@ -278,4 +287,47 @@ func fakePickTableArg(args string) (string, bool) {
 		return "", false
 	}
 	return fakeStringOf(positional[1])
+}
+
+// fakeFolder is a top-level Folder of a moved organization.
+type fakeFolder struct {
+	ID, Name, FeatureID string
+	// StoredBy's publish saved into this Folder as StoredAs, before a rename:
+	// validate naming that workflow resolves StoredAs to it.
+	StoredBy, StoredAs string
+}
+
+// fakeResolveFolders resolves the folder targets in out against folders, in
+// featureID; nil folders is an organization before the move, which resolves
+// nothing. A target no Folder answers carries a refusal, and is missing when
+// it names a Folder by name.
+func fakeResolveFolders(out []api.ValidateWriteTarget, folders []fakeFolder, featureID, workflowID string) {
+	if folders == nil {
+		return
+	}
+	for i := range out {
+		t := &out[i]
+		if t.TargetKind != api.WriteTargetFolder {
+			continue
+		}
+		first, _, _ := strings.Cut(strings.TrimPrefix(t.TargetPath, "/"), "/")
+		address, id := strings.HasSuffix(first, ":"), strings.HasPrefix(first, "fld-")
+		found := false
+		for _, folder := range folders {
+			stored := folder.StoredBy != "" && folder.StoredBy == workflowID && strings.EqualFold(folder.StoredAs, first)
+			if folder.ID == first || stored || !address && !id && folder.FeatureID == featureID && strings.EqualFold(folder.Name, first) {
+				t.TargetID, t.TargetFeatureID, found = folder.ID, folder.FeatureID, true
+			}
+		}
+		switch {
+		case found:
+		case address:
+			t.Refusal = fmt.Sprintf("%q names no feature you reach", first)
+		case id:
+			t.Refusal = fmt.Sprintf("Folder %s not found", first)
+		default:
+			t.Missing, t.TargetFeatureID = true, featureID
+			t.Refusal = fmt.Sprintf("there is no Folder %q in feature %q", first, featureID)
+		}
+	}
 }

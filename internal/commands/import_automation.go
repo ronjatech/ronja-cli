@@ -90,6 +90,10 @@ func (imp *featureImport) automationFileFor(f *importFolder, address string, row
 		filter := row.MailboxFilter
 		file.MailboxFilter = &filter
 	}
+	if len(row.AllowedFolders) > 0 {
+		folders := pulledFolderList(nil, row.AllowedFolders)
+		file.AllowedFolders = &folders
+	}
 	if row.Action != nil {
 		action := &automationActionFile{Kind: row.Action.Kind}
 		cfg := row.Action.Config

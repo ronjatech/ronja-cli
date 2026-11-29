@@ -370,6 +370,16 @@ func baselineAccess(source *api.DataApp) *api.DataAppAccess {
 	return &access
 }
 
+// baselineFolders records the row's Folder list for the drift guard, always
+// non-nil, for baselineAccess' reason.
+func baselineFolders(source *api.DataApp) *[]api.FolderListEntry {
+	list := slices.Clone(source.AllowedFolders)
+	if list == nil {
+		list = []api.FolderListEntry{}
+	}
+	return &list
+}
+
 // baselineFromApp builds the state entry recorded after a successful sync with
 // one data-app row.
 //
@@ -388,6 +398,7 @@ func baselineFromApp(codec aliasCodec, source *api.DataApp, files []api.DataAppF
 		Access:            baselineAccess(source),
 		Description:       &source.Description,
 		ServerDataOnly:    &source.ServerDataOnly,
+		AllowedFolders:    baselineFolders(source),
 		Files:             map[string]wfdir.FileState{},
 		Aliases:           codec.baselineAliases(),
 		AliasesRecorded:   true,
@@ -422,6 +433,7 @@ func baselineFromAppLocal(codec aliasCodec, source *api.DataApp, files map[strin
 		Access:            baselineAccess(source),
 		Description:       &source.Description,
 		ServerDataOnly:    &source.ServerDataOnly,
+		AllowedFolders:    baselineFolders(source),
 		Files:             map[string]wfdir.FileState{},
 		Aliases:           codec.baselineAliases(),
 		AliasesRecorded:   true,

@@ -403,3 +403,29 @@ func TestSyncCheckJSONCountsARefusedFolder(t *testing.T) {
 		t.Fatalf("summary = %v, want refused 1 of broken 1", report.Summary)
 	}
 }
+
+// In an organization whose files are in Folders a Folder belongs to its
+// feature, so a stack outside the default Space may save into a Folder of its
+// own feature, and one in a feature of another Space is refused like any row
+// there.
+func TestSpaceRulePlacesAFolderByItsFeature(t *testing.T) {
+	for _, mode := range spaceGateModes {
+		t.Run(mode, func(t *testing.T) {
+			f, dir := spacedTree(t)
+			f.wf.movedFolders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature},
+				{ID: "fld-main", Name: "Main exports", FeatureID: mainSpaceFeature}}
+			root := filepath.Join(dir, "workflows/sales-report")
+			asSpaceStack(t, root, mode, nil)
+			main := filepath.Join(root, "main.py")
+			appendLine(t, main, `tools.saveFile(b, "x.csv", folder="Reports/daily")`)
+			if out, err := runCLI(t, root, "wf", "push"); err != nil {
+				t.Fatalf("a save into the stack's own Folder outside the default Space was refused: %v\n%s", err, out)
+			}
+
+			appendLine(t, main, `tools.saveFile(b, "y.csv", folder="fld-main/out")`)
+			f.resetRequests()
+			out, err := runCLI(t, root, "wf", "push")
+			assertSpaceRefused(t, f, out, err, "main.py:8 (tools.saveFile) writes into the Folder /fld-main/out", "in feature collection-main, which is in Space Main")
+		})
+	}
+}

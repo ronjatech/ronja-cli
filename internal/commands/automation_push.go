@@ -510,6 +510,9 @@ func pushOneAutomation(ctx context.Context, client *api.Client, f *folder, path 
 		return out
 	}
 	if out.AutomationID == "" {
+		if listsFolders(file) && dropsFolderLists(rows) {
+			return refuse("%s", automationFolderListUnkept(f))
+		}
 		create := automationCreateInput(f.Binding.FeatureID, name, file)
 		// The address this folder claims, in the create's own transaction — nil
 		// (no key) for a folder with no id.
@@ -566,6 +569,9 @@ func pushOneAutomation(ctx context.Context, client *api.Client, f *folder, path 
 	// --- The three refusals, in the order whose MESSAGE is most specific ----
 	if err := refuseUnpatchableAutomation(file, row); err != nil {
 		return refuse("%v", err)
+	}
+	if listsFolders(file) && row.NoFolderList {
+		return refuse("%s", automationFolderListUnkept(f))
 	}
 	_, seen := f.Lock.AutomationSeen(f.Stack, path)
 

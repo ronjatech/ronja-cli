@@ -812,6 +812,7 @@ func (f *fakeAppInstance) serveCreate(w http.ResponseWriter, r *http.Request) {
 		Lifecycle:      api.LifecycleDraft,
 		DrafterUserID:  fakePrincipal,
 		DataAppAccess:  in.DataAppAccess,
+		AllowedFolders: fakeAppFolders(in.AllowedFolders),
 		Description:    in.Description,
 		ServerDataOnly: in.ServerDataOnly,
 		// No bundle: nothing has compiled yet.
@@ -854,6 +855,7 @@ func (f *fakeAppInstance) serveCheckout(w http.ResponseWriter, liveID string) {
 		Entrypoint:      live.Entrypoint,
 		FeatureID:       live.FeatureID,
 		DataAppAccess:   live.DataAppAccess,
+		AllowedFolders:  slices.Clone(live.AllowedFolders),
 		UpdatedAt:       live.UpdatedAt.Add(time.Minute),
 		// buildDraftFromParent leaves bundle_file_key empty by design.
 		BundleFileKey: " ",
@@ -1074,6 +1076,9 @@ func (f *fakeAppInstance) servePatch(w http.ResponseWriter, r *http.Request, id 
 	if patch.Capabilities != nil {
 		app.Capabilities = *patch.Capabilities
 	}
+	if patch.AllowedFolders != nil {
+		app.AllowedFolders = fakeAppFolders(*patch.AllowedFolders)
+	}
 	app.Normalize()
 	f.writeRow(w, app)
 }
@@ -1148,6 +1153,7 @@ func (f *fakeAppInstance) commitDraft(draftID string) {
 		parent.Name = draft.Name
 		parent.Description, parent.ServerDataOnly = draft.Description, draft.ServerDataOnly
 		parent.DataAppAccess = draft.DataAppAccess
+		parent.AllowedFolders = draft.AllowedFolders
 		parent.BundleFileKey = draft.BundleFileKey
 		parent.ValidatedAt = draft.ValidatedAt
 		parent.UpdatedAt = draft.UpdatedAt.Add(time.Minute)

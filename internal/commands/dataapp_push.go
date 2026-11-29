@@ -528,7 +528,7 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		if err != nil {
 			return stop(fmt.Errorf("update the settings of %s: %w", target.ID, err))
 		}
-		target.Description, target.ServerDataOnly = updated.Description, updated.ServerDataOnly
+		target.Description, target.ServerDataOnly, target.AllowedFolders = updated.Description, updated.ServerDataOnly, updated.AllowedFolders
 		result.Settings = changes
 	}
 
@@ -736,7 +736,8 @@ func appDraftCopiesLive(live, draft *api.DataApp, liveFiles, draftFiles map[stri
 	}
 	return filesAgree(liveFiles, draftFiles) && draft.Name == live.Name &&
 		draft.Description == live.Description && draft.ServerDataOnly == live.ServerDataOnly &&
-		len(diffAccess(live.DataAppAccess, draft.DataAppAccess)) == 0
+		len(diffAccess(live.DataAppAccess, draft.DataAppAccess)) == 0 &&
+		sameFolderIDs(live.AllowedFolders, draft.AllowedFolders)
 }
 
 // appMetaAgrees is the metadata half of appRowHoldsFolder — the title, the
@@ -816,8 +817,9 @@ func resolveAppPushTarget(ctx context.Context, client *api.Client, f *folder, de
 			// round trip, and the compiler checks secret references against
 			// allowed_secret_ids on the very first file write, so the grants have to
 			// be on the row before any file reaches it.
-			DataAppAccess: f.declaredAccess(),
-			Managed:       f.managedClaim(""),
+			DataAppAccess:  f.declaredAccess(),
+			AllowedFolders: declaredAppFolders(f.Manifest),
+			Managed:        f.managedClaim(""),
 		})
 		if err != nil {
 			if _, adopted, refusal := f.adoptOnAddressClaimed(ctx, "", err); adopted {
@@ -1335,7 +1337,8 @@ func appBaselineDescribes(baseline *wfdir.InstanceState, row *api.DataApp) bool 
 		// the baseline stale on its own, and the next push records it.
 		(baseline.Access == nil || api.SameAccess(*baseline.Access, row.DataAppAccess)) &&
 		(baseline.Description == nil || *baseline.Description == row.Description) &&
-		(baseline.ServerDataOnly == nil || *baseline.ServerDataOnly == row.ServerDataOnly)
+		(baseline.ServerDataOnly == nil || *baseline.ServerDataOnly == row.ServerDataOnly) &&
+		(baseline.AllowedFolders == nil || sameFolderIDs(*baseline.AllowedFolders, row.AllowedFolders))
 }
 
 // saveAppBaseline records a baseline on the partial-push path, where the push

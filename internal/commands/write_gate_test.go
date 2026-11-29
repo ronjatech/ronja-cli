@@ -1026,11 +1026,11 @@ func TestAGateRefusalAfterSettleSaysWhatWasWritten(t *testing.T) {
 // write and the gate passes what it never saw.
 func TestWriteGateSendsAJSFolderLanguage(t *testing.T) {
 	js := &folder{Manifest: &wfdir.Manifest{Language: wfdir.LanguageJS}}
-	if got := workflowGateInput(js, map[string]string{"main.js": ""}, nil, nil).Language; got != wfdir.LanguageJS {
+	if got := workflowGateInput(js, map[string]string{"main.js": ""}, nil, nil, "").Language; got != wfdir.LanguageJS {
 		t.Fatalf("a js folder's gate validate sent language %q", got)
 	}
 	py := &folder{Manifest: &wfdir.Manifest{}}
-	if got := workflowGateInput(py, map[string]string{"main.py": ""}, nil, nil).Language; got != "" {
+	if got := workflowGateInput(py, map[string]string{"main.py": ""}, nil, nil, "").Language; got != "" {
 		t.Fatalf("a python folder's gate validate sent language %q", got)
 	}
 }

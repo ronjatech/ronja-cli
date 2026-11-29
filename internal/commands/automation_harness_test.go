@@ -72,6 +72,13 @@ type fakeAutomationInstance struct {
 	afterGet func(f *fakeAutomationInstance, id string)
 	// afterList is afterGet for the next listing of a feature's automations.
 	afterList func(f *fakeAutomationInstance)
+	// folderNames are the Folders a Folder list may name, by id: a write
+	// resolves each entry's name to its id, case folded, and a read names each
+	// stored id again (folder_lists_test.go).
+	folderNames map[string]string
+	// noFolderLists models an instance older than the Folder list: its reads
+	// of automations carry no allowedFolders key.
+	noFolderLists bool
 
 	// --- what the fake was asked to do ---------------------------------------
 	created  []api.CreateAutomationInput
@@ -246,13 +253,13 @@ func (f *fakeAutomationInstance) serveList(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	featureID := r.URL.Query().Get("featureID")
-	var result []*api.Automation
+	var result []any
 	for _, id := range sortedRowIDs(f.rows) {
 		row := f.rows[id]
 		if !f.ignoreFeatureFilter && featureID != "" && row.FeatureID != featureID {
 			continue
 		}
-		result = append(result, f.view(row))
+		result = append(result, f.read(f.view(row)))
 	}
 	total := uint64(len(result))
 	if f.totalOverride != 0 {
@@ -279,7 +286,7 @@ func (f *fakeAutomationInstance) serveGet(w http.ResponseWriter, id string) {
 	// api_scheduled_jobs.go, the single-row GET).
 	view := f.view(row)
 	view.ManagedBy = f.managed.managedBy("automation", row.ID, "")
-	writeJSON(w, view)
+	writeJSON(w, f.read(view))
 	if after := f.afterGet; after != nil {
 		f.afterGet = nil
 		after(f, id)
@@ -330,6 +337,11 @@ func (f *fakeAutomationInstance) serveCreate(w http.ResponseWriter, r *http.Requ
 	if in.MailboxFilter != nil {
 		row.MailboxFilter = *in.MailboxFilter
 	}
+	folders, ok := f.resolveFolders(w, in.AllowedFolders)
+	if !ok {
+		return
+	}
+	row.AllowedFolders = folders
 	row.Action = &api.AutomationAction{ID: "act-" + row.ID, ScheduledJobID: row.ID, Kind: api.ActionKindAgent}
 	if in.Action != nil {
 		row.Action.Kind = in.Action.Kind
@@ -379,6 +391,13 @@ func (f *fakeAutomationInstance) serveUpdate(w http.ResponseWriter, r *http.Requ
 	if status := f.failUpdate[id]; status != 0 && !f.halfApply[id] {
 		http.Error(w, `{"error":"boom"}`, status)
 		return
+	}
+	if patch.AllowedFolders != nil {
+		folders, ok := f.resolveFolders(w, *patch.AllowedFolders)
+		if !ok {
+			return
+		}
+		row.AllowedFolders = folders
 	}
 
 	if patch.Name != nil {
@@ -538,7 +557,26 @@ func (f *fakeAutomationInstance) view(row *api.Automation) *api.Automation {
 		action := *row.Action
 		out.Action = &action
 	}
+	out.AllowedFolders = f.namedFolders(row.AllowedFolders)
 	return &out
+}
+
+// read is view as a read answers it: without the allowedFolders key on an
+// instance older than the Folder list (noFolderLists).
+func (f *fakeAutomationInstance) read(view *api.Automation) any {
+	if !f.noFolderLists {
+		return view
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		f.t.Fatal(err)
+	}
+	delete(keys, "allowedFolders")
+	return keys
 }
 
 func sortedRowIDs(rows map[string]*api.Automation) []string {

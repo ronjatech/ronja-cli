@@ -204,6 +204,9 @@ func TestSyncApplyModuleCreate(t *testing.T) {
 		len(line.Units) != 1 || line.Units[0].Action != string(applyActionCreate) {
 		t.Fatalf("dry-run: %v, %+v, summary %+v\n%s", err, line, report.Summary, out)
 	}
+	if id := line.Units[0].ID; id != "" {
+		t.Fatalf("the dry-run named %s for the module it would create", id)
+	}
 	if writes := writesIn(f.Requests); len(writes) != 0 || len(f.mod.created) != 0 {
 		t.Fatalf("a dry-run sent %v", writes)
 	}
@@ -220,6 +223,9 @@ func TestSyncApplyModuleCreate(t *testing.T) {
 	}
 	if got := f.ModuleFileContents("module-new-1")["tracker.py"]; got != "x = 1\n" {
 		t.Fatalf("the live module holds tracker.py = %q", got)
+	}
+	if len(line.Units) != 1 || line.Units[0].ID != "module-new-1" {
+		t.Fatalf("units = %+v, want the create to name module-new-1", line.Units)
 	}
 
 	f.mu.Lock()
@@ -299,6 +305,10 @@ func TestSyncApplyDoesNotCallAProposedModuleDeployed(t *testing.T) {
 	line := applyFolderLine(t, applyReportOf(t, out), "tracker")
 	if exitCodeOf(err) != syncExitDrifted || line.Reason != syncReasonSubmittedForReview {
 		t.Fatalf("exit %d, %+v\n%s", exitCodeOf(err), line, out)
+	}
+	// The row exists, but is not live: nothing for a change list to open.
+	if len(line.Units) != 1 || line.Units[0].ID != "" {
+		t.Fatalf("units = %+v, want the proposed module's create to name no row", line.Units)
 	}
 }
 

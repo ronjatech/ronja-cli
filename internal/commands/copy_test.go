@@ -87,7 +87,7 @@ func newFakeCopyInstance(t *testing.T) *fakeCopyInstance {
 func serveOutputLiterals(w http.ResponseWriter, r *http.Request) api.ValidateInput {
 	var in api.ValidateInput
 	_ = json.NewDecoder(r.Body).Decode(&in)
-	writeJSON(w, map[string]any{"findings": []any{}, "resolved": map[string]any{}, "writeTargets": fakeWriteTargets(in.Files, nil)})
+	writeJSON(w, map[string]any{"findings": []any{}, "resolved": map[string]any{}, "writeTargets": fakeWriteTargets(in.Files, nil), "folderRoles": []any{}})
 	return in
 }
 

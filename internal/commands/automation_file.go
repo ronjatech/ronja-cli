@@ -110,6 +110,10 @@ type automationFile struct {
 	RateLimitPerDay    *int `json:"rateLimitPerDay,omitempty"`
 
 	Action *automationActionFile `json:"action,omitempty"`
+
+	// AllowedFolders is the automation's Folder list: each entry a Folder by
+	// name and the role it gives, read or add. See folder_lists.go.
+	AllowedFolders *[]folderEntry `json:"allowedFolders,omitempty"`
 }
 
 // automationActionFile is the `action` object as a FILE declares it.
@@ -445,6 +449,9 @@ func checkAutomationVocabulary(file *automationFile) error {
 			return err
 		}
 	}
+	if err := wfdir.CheckFolderList(file.AllowedFolders, wfdir.AutomationFolderRoles); err != nil {
+		return err
+	}
 	if file.References != nil {
 		for i, ref := range *file.References {
 			if _, known := automationReferenceKinds[ref.Kind]; !known {
@@ -515,7 +522,7 @@ func refuseAutomationReferencesFor(kind string, refs *[]api.AutomationReference)
 // CANNOT CONVERGE. The server pins those kinds' parent prompt to a sentinel
 // no-op: create stamps it over whatever the body sent, and update drops the
 // prompt patch entirely (actionLocked). So the push reports success, the row
-// reads back the sentinel, `status` reports the same drift for ever and CI
+// reads back an empty prompt, `status` reports the same drift for ever and CI
 // exits 1 while describing a change that already landed.
 //
 // An UNKNOWN or empty kind answers nil rather than guessing, like the
@@ -935,6 +942,9 @@ func automationCreateInput(featureID, name string, file *automationFile) api.Cre
 	if file.ApprovedToolGroups != nil {
 		in.ApprovedToolGroups = nonNilStrings(*file.ApprovedToolGroups)
 	}
+	if file.AllowedFolders != nil {
+		in.AllowedFolders = folderListToWire(*file.AllowedFolders)
+	}
 	// Nothing to carry forward on a create: there is no row yet, so an unmanaged
 	// config field is simply not set rather than being read off one.
 	in.Action = file.Action.wire(nil)
@@ -1025,6 +1035,11 @@ func automationDelta(file *automationFile, row *api.Automation) ([]string, api.A
 			value := nonNilRefs(*file.References)
 			patch.References = &value
 		}
+	}
+	if file.AllowedFolders != nil && !sameFolderList(*file.AllowedFolders, row.AllowedFolders) {
+		mark("allowedFolders")
+		value := folderListToWire(*file.AllowedFolders)
+		patch.AllowedFolders = &value
 	}
 	if file.MailboxFilter != nil && !sameMailboxFilter(*file.MailboxFilter, row.MailboxFilter) {
 		mark("mailboxFilter")

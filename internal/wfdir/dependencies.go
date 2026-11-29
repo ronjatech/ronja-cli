@@ -334,7 +334,13 @@ func (m *Manifest) checkDependencies(path string) error {
 //     satisfies every lower demand, so one message fixes them all.
 //   - A SETTING SWITCHED ON (useDedicatedCompute or serverDataOnly true)
 //     DECLARED BELOW 10, for pipPackages' reason, and checked before it.
+//   - A FOLDER LIST (allowedFolders) DECLARED BELOW 11, for the same reason,
+//     checked first.
 func (m *Manifest) CheckDeclarations() error {
+	if m.AllowedFolders != nil && m.FormatVersion < manifestVersionFolderLists {
+		return fmt.Errorf("%s declares allowedFolders but its formatVersion is %d: set \"formatVersion\": %d, so an older ronja refuses this folder instead of deploying the app without its Folder list",
+			ManifestName, declaredFormatVersion(m.FormatVersion), manifestVersionFolderLists)
+	}
 	if m.switchesSettingOn() && m.FormatVersion < manifestVersionSettings {
 		return fmt.Errorf("%s switches on useDedicatedCompute or serverDataOnly but its formatVersion is %d: set \"formatVersion\": %d, so an older ronja refuses this folder instead of deploying it with the setting off",
 			ManifestName, declaredFormatVersion(m.FormatVersion), manifestVersionSettings)

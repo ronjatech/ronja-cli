@@ -375,6 +375,10 @@ type folder struct {
 	// folder's line instead of printing them as they happen.
 	gateNotes          []string
 	gateNotesCollected bool
+	// namedFolders are the Folders this workflow folder's code saves into by
+	// name, as the plan-time gate's validate resolved them; nil when it did not
+	// ask (sync_apply_folders.go).
+	namedFolders []namedFolder
 	// spaceStep is the tree command's step this folder is in, which reports
 	// the Space refusals it meets (spaceRefusal); nil outside one.
 	spaceStep *spaceStep

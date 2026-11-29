@@ -437,3 +437,22 @@ func TestAutomationPathEscapes(t *testing.T) {
 		t.Errorf("automationPath = %q", got)
 	}
 }
+
+// A read with no allowedFolders key is an instance older than the Folder
+// list; one that sends the key keeps lists, [] or null alike.
+func TestAutomationNotesAReadWithNoFolderList(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"id": "sj-1"}`:                         true,
+		`{"id": "sj-1", "allowedFolders": []}`:   false,
+		`{"id": "sj-1", "allowedFolders": null}`: false,
+		`{"id": "sj-1", "allowedFolders": [{"folderID": "fld-1", "role": "add"}]}`: false,
+	} {
+		var row Automation
+		if err := json.Unmarshal([]byte(body), &row); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if row.ID != "sj-1" || row.NoFolderList != want {
+			t.Errorf("%s decoded as id %q, NoFolderList %v; want sj-1, %v", body, row.ID, row.NoFolderList, want)
+		}
+	}
+}

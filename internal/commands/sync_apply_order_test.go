@@ -102,6 +102,13 @@ func TestFreshStackWorkflowCycleNeedsNoOrder(t *testing.T) {
 	if report.Summary.Created != 2 {
 		t.Fatalf("created = %d, want 2", report.Summary.Created)
 	}
+	// Pass one made the rows, and each folder's unit still names its own.
+	for _, line := range report.Folders {
+		want := map[string]string{"workflows/a": a.ID, "workflows/b": b.ID}[line.Path]
+		if len(line.Units) != 1 || line.Units[0].ID != want {
+			t.Fatalf("%s: units %+v, want the create to name %s", line.Path, line.Units, want)
+		}
+	}
 	f.resetRequests()
 	if again, err := applyStack(t, dir, "dev", "--allow-create"); err != nil || again.Verdict != verdictApplied {
 		t.Fatalf("second apply: %v\n%s", err, describeApply(again))

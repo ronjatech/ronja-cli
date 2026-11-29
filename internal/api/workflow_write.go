@@ -59,9 +59,9 @@ type ValidateFile struct {
 }
 
 // ValidateInput mirrors rworkflow.ValidateFilesInput — a whole candidate
-// workflow, with no workflow ID anywhere in it. That absence is the point: the
-// endpoint persists nothing and needs nothing to exist, which is what makes
-// "iterate an existing script to green before the first push" possible.
+// workflow. The endpoint persists nothing and needs nothing to exist, which is
+// what makes "iterate an existing script to green before the first push"
+// possible; a WorkflowID only says which live workflow the files are for.
 //
 // Parameters and PipPackages are omitempty: the server reads an absent list
 // as none, which is also what an empty one says, so a folder declaring none and
@@ -71,7 +71,11 @@ type ValidateFile struct {
 // value as 1, so a v1 candidate's request bytes stay exactly what they were
 // before durable workflows existed.
 type ValidateInput struct {
-	FeatureID   string              `json:"featureID"`
+	FeatureID string `json:"featureID"`
+	// WorkflowID names the workflow the files are for, so each folder target
+	// resolves through the addresses its publish stored and FolderRoles is
+	// what publishing them gives beside it. Empty for a create.
+	WorkflowID  string              `json:"workflowID,omitempty"`
 	Entrypoint  string              `json:"entrypoint"`
 	Parameters  []WorkflowParameter `json:"parameters,omitempty"`
 	Files       []ValidateFile      `json:"files"`
@@ -138,6 +142,29 @@ type ValidateResult struct {
 	// NIL slice here is an instance too old to report write targets at all,
 	// which the write gate must not read as "writes nothing".
 	WriteTargets []ValidateWriteTarget `json:"writeTargets"`
+	// FolderRoles is each Folder role publishing the posted files gives that
+	// the workflow ValidateInput.WorkflowID names does not already hold
+	// (rworkflow.ValidateFolderRole). The server always sends the key, so a
+	// NIL slice is an instance too old to say, never "gives none".
+	FolderRoles []ValidateFolderRole `json:"folderRoles"`
+}
+
+// ValidateFolderRole mirrors rworkflow.ValidateFolderRole: one Folder role a
+// publish gives, on the Folder its grant lands on.
+type ValidateFolderRole struct {
+	// Folder is that Folder as the reader names it: by its name in the
+	// feature, else its address, else its id; a literal naming no Folder as
+	// written.
+	Folder string `json:"folder"`
+	// FolderID is empty for a literal that names no Folder.
+	FolderID string `json:"folderID,omitempty"`
+	// Feature is set where Folder is a name read in it.
+	Feature string `json:"feature,omitempty"`
+	// Role is "read" or "add", or "write" for a save before the
+	// organization's files moved.
+	Role string `json:"role"`
+	// Literal is the code's literal where it names the Folder otherwise.
+	Literal string `json:"literal,omitempty"`
 }
 
 // The write positions and target kinds of a ValidateWriteTarget, spelled as
@@ -180,6 +207,12 @@ type ValidateWriteTarget struct {
 	TargetTableKind string `json:"targetTableKind,omitempty"`
 	OwnerWorkflowID string `json:"ownerWorkflowID,omitempty"`
 	LogicalName     string `json:"logicalName,omitempty"`
+	// Refusal is why the publish would refuse a folder target, in an
+	// organization whose files are in Folders: the server's words.
+	Refusal string `json:"refusal,omitempty"`
+	// Missing marks a refused folder target whose path names by its name no
+	// Folder of the workflow's feature, which creating that Folder answers.
+	Missing bool `json:"missing,omitempty"`
 }
 
 // Errors returns the blocking findings, in the order the server reported them.

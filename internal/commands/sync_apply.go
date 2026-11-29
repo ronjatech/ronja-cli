@@ -297,9 +297,15 @@ type syncApplyWarning struct {
 // and the value --dry-run prints, never two derivations of it.
 type syncApplyUnitReport struct {
 	// Path is the folder-relative file, EMPTY for a workflow, a data app or a
-	// module, whose creation unit is the folder itself.
+	// module, whose creation unit is the folder itself. A Folder unit's is the
+	// Folder's name.
 	Path string `json:"path,omitempty"`
-	// ID is the row already bound to this unit, empty for a create.
+	// Kind is empty for a unit of the folder's own kind, or "Folder" for a
+	// Folder its workflow saves into by name (sync_apply_folders.go).
+	Kind string `json:"kind,omitempty"`
+	// ID is the row already bound to this unit. A create's is empty, except
+	// after a real apply in which it went live (Outcome applied): then it is the
+	// row the create made. A Folder unit never has one.
 	ID string `json:"id,omitempty"`
 	// To is where a `move` unit's address goes; Path is where it was.
 	To string `json:"to,omitempty"`
@@ -324,6 +330,9 @@ type syncApplyUnitReport struct {
 	// Draft is the open draft a draft_open unit names, which a deploy would
 	// have to discard first.
 	Draft *openDraft `json:"draft,omitempty"`
+	// FolderRoles are the Folder roles the unit's Folder list gives beside
+	// live (sync_apply_folder_roles.go). In a dry run only.
+	FolderRoles []syncFolderRole `json:"folderRoles,omitempty"`
 }
 
 // Unit outcomes of a real apply.
@@ -607,6 +616,12 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 			}
 		}
 	}
+	// THE FOLDERS the workflows save into, created before anything is pushed
+	// (sync_apply_folders.go).
+	var named []*plannedNamedFolder
+	if !interrupted {
+		named = planNamedFolders(ctx, planned)
+	}
 	for _, i := range modules {
 		run(i)
 	}
@@ -634,6 +649,7 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 			run(i)
 		}
 	}
+	addNamedFolderUnits(planned, named)
 	// After the run, so each warning can say whether its module changes in it.
 	report.Warnings = sharedModuleWarnings(planned)
 	for i := range planned {
@@ -653,6 +669,9 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 	if flagSyncDryRun {
 		report.Summary.Created = creating
 	}
+	// The --allow-create line above counts no Folder: each create prints its
+	// own line just before it is made.
+	report.Summary.Created += createdFolders(named)
 	report.Verdict = worstApplyVerdict(verdicts)
 	// An EMPTY WALK is unknown, never green — see syncStatusTree. A renamed
 	// directory must not report a deploy that never touched anything.
@@ -730,6 +749,27 @@ type plannedFolder struct {
 	// settled reports the folder's managed state was settled already — by
 	// pass one, before its create.
 	settled bool
+	// automations is the stack feature's automations, listed once for a dry
+	// run's automation folder (automationRows).
+	automations *automationListing
+}
+
+// automationListing is one listing of a feature's automations by id, or why
+// it failed.
+type automationListing struct {
+	rows map[string]*api.Automation
+	err  error
+}
+
+// automationRows lists the stack feature's automations once for the folder,
+// remembering a failure, so the dry run's comparison and its Folder roles
+// read one listing.
+func (plan *plannedFolder) automationRows(ctx context.Context) (map[string]*api.Automation, error) {
+	if plan.automations == nil {
+		rows, err := automationRowsOf(ctx, plan.f.client(), plan.f)
+		plan.automations = &automationListing{rows: rows, err: err}
+	}
+	return plan.automations.rows, plan.automations.err
 }
 
 // markApplyInterrupted finishes the lines of folders the run never got to.
@@ -1007,6 +1047,7 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 		line.Detail = describeAttempt(plan.f.Kind, plan.decisions)
 		describeAgainstLive(ctx, plan)
 		noteAppPreview(plan)
+		noteFolderRoles(ctx, plan)
 		// What the plan-time gate admitted outside the stack's feature is
 		// said in a preview too: it is what the apply will do.
 		line.Notes = append(line.Notes, plan.f.gateNotes...)
@@ -1134,6 +1175,7 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 		line.Verdict, line.Detail = verdictApplied, detail
 	}
 	settleUnitOutcomes(line, plan.f.Kind, out.outcomes, err)
+	nameCreatedRows(line, out.ids)
 	// The change is live; its anchor not being on the server is this folder's
 	// one remaining problem, and the next apply's drift guard would read a
 	// stale baseline without it — so a deploy that was otherwise clean says so.
@@ -1373,7 +1415,7 @@ func describeAgainstLive(ctx context.Context, plan *plannedFolder) {
 		return
 	}
 	// An adopted folder only: a classic one (no folder id) previews exactly as
-	// it always did.
+	// it always did. Folder units join line.Units only after the run.
 	if !f.adoptedHere() || len(plan.pending) > 0 || len(line.Units) != 1 || line.Units[0].Action != string(applyActionUpdate) {
 		return
 	}
@@ -1425,6 +1467,9 @@ func firstPublishDetail(f *folder) string {
 	}
 	if m.ServerDataOnly != nil && f.Kind.Name == wfdir.KindDataApp {
 		settings = append(settings, "server-side data only: "+onOff(*m.ServerDataOnly))
+	}
+	if m.AllowedFolders != nil && f.Kind.Name == wfdir.KindDataApp {
+		settings = append(settings, "Folders")
 	}
 	if len(settings) == 0 {
 		return "first publish"
@@ -1637,6 +1682,9 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		if push != nil && push.Created {
 			created = 1
 		}
+		if push != nil {
+			out.setID("", push.DataAppID)
+		}
 		// The write-time lint the push's last file write returned, carried as
 		// notes because apply is the one loop that publishes straight past them:
 		// `ronja app push` prints them under its verdict, and a tree run that
@@ -1679,6 +1727,9 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		if push != nil && push.Created {
 			created = 1
 		}
+		if push != nil {
+			out.setID("", push.ModuleID)
+		}
 		if pushErr != nil {
 			return "", created, false, notes, pushErr
 		}
@@ -1702,6 +1753,10 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		push, pushErr := runPush(ctx, f, pushOptions{Validate: true, LiveFirst: true, Apply: true})
 		if push != nil && push.Created {
 			created = 1
+		}
+		// Not only when Created: pass one may have made the row already.
+		if push != nil {
+			out.setID("", push.WorkflowID)
 		}
 		if push != nil && push.RuntimePinned {
 			notes = append(notes, runtimePinnedNote(push.RuntimeVersion))
@@ -2031,6 +2086,9 @@ func printSyncApply(r *syncApplyReport) {
 // applyUnitLabel names one unit in the dry-run listing: the file for the two
 // per-file kinds, the kind itself for the three with one unit each.
 func applyUnitLabel(unit syncApplyUnitReport, kind string) string {
+	if unit.Kind == unitKindFolder {
+		return "the Folder " + unit.Path
+	}
 	if unit.To != "" {
 		return unit.Path + " → " + unit.To
 	}

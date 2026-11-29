@@ -487,6 +487,10 @@ func pullDataApp(ctx context.Context, client *api.Client, f *folder) (*pullPlan,
 				m.SetServerDataOnly(live.ServerDataOnly)
 				changed = true
 			}
+			if m.AllowedFolders != nil && !sameFolderList(*m.AllowedFolders, live.AllowedFolders) {
+				m.SetAllowedFolders(pulledFolderList(m.AllowedFolders, live.AllowedFolders))
+				changed = true
+			}
 			var literals []pullLiteral
 			if m.ManagesAccess() && len(diffAccess(live.DataAppAccess, f.declaredAccess())) > 0 {
 				// SetAccess normalizes, so the raw list is read before it.

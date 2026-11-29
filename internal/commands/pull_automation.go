@@ -234,6 +234,15 @@ func pulledAutomationFile(f *folder, address string, have *automationFile, row *
 		v := *row.RateLimitPerDay
 		out.RateLimitPerDay = &v
 	}
+	switch {
+	case row.NoFolderList:
+		// An instance older than the Folder list has none to pull, so the file
+		// keeps its own rather than read as listing nothing.
+		out.AllowedFolders = have.AllowedFolders
+	case declares(have.AllowedFolders != nil) && (!full || len(row.AllowedFolders) > 0):
+		folders := pulledFolderList(have.AllowedFolders, row.AllowedFolders)
+		out.AllowedFolders = &folders
+	}
 	if row.Action != nil && declares(have.Action != nil) {
 		action := &automationActionFile{Kind: row.Action.Kind}
 		cfg := row.Action.Config
@@ -325,6 +334,11 @@ func renderPulledAutomation(f *folder, address string, file *automationFile, row
 	}
 	if err := refuseUnpatchableAutomation(resolved, row); err != nil {
 		return "", pullInexpressible(f, fmt.Sprintf("%s: %v", address, err))
+	}
+	if row.NoFolderList {
+		// The file keeps a list this instance can't hold (pulledAutomationFile),
+		// so there is nothing to compare it with.
+		resolved.AllowedFolders = nil
 	}
 	if changed, _ := automationDelta(resolved, row); len(changed) > 0 {
 		return "", pullInexpressible(f, fmt.Sprintf("%s would still differ from automation %s in %s", address, row.ID, strings.Join(changed, ", ")))

@@ -175,7 +175,13 @@ var ErrNoManifest = errors.New("no ronja.json found")
 // stopped, or the app's browser code keeps its direct data access. `false` and
 // an absent key ask an older CLI for nothing it gets wrong, so only `true`
 // stamps 10, and it is demanded at acceptance (CheckDeclarations), as 8 is.
-const ManifestFormatVersion = manifestVersionSettings
+//
+// **11 is a data app's Folder list** (`allowedFolders`). An older CLI keeps
+// the key and pushes without it: the app's guests or its own code reach none
+// of the Folders it lists, or keep a Folder it no longer lists, and the push
+// reports success. `[]` is a list too (it clears the row's), so the key
+// stamps 11 whenever it is present, and it is demanded at acceptance, as 8 is.
+const ManifestFormatVersion = manifestVersionFolderLists
 
 // The versions the CONTENT of a manifest can require, named rather than spelled
 // as bare integers at the two places that compare them. See
@@ -192,6 +198,7 @@ const (
 	manifestVersionPipPackages  = 8
 	manifestVersionSpaces       = 9
 	manifestVersionSettings     = 10
+	manifestVersionFolderLists  = 11
 )
 
 // Manifest is ronja.json — the committed half of a workflow folder.
@@ -372,6 +379,12 @@ type Manifest struct {
 	Description         *string `json:"description,omitempty"`
 	UseDedicatedCompute *bool   `json:"useDedicatedCompute,omitempty"`
 	ServerDataOnly      *bool   `json:"serverDataOnly,omitempty"`
+	// AllowedFolders is a data app's Folder list, with the three states
+	// Parameters has: absent leaves the row's list alone, [] clears it, and a
+	// list makes the row's give the same roles on the same Folders. Each
+	// entry names its Folder as the server's writer naming rule reads it, in
+	// the stack's feature, so it deploys to every stack.
+	AllowedFolders *[]FolderEntry `json:"allowedFolders,omitempty"`
 	// Access is the DATA-APP analogue of Parameters: the capability allowlists
 	// (tables, secrets, agents, workflows, codexes, metrics) and the capability
 	// set the app's minted script-token is scoped from.
@@ -565,6 +578,9 @@ func (m Manifest) StampedFormatVersion() int {
 // folder can perfectly well have both stacks and dependencies, and the answer is
 // the higher of the two.
 func (m Manifest) requiredFormatVersion() int {
+	if m.AllowedFolders != nil {
+		return manifestVersionFolderLists
+	}
 	if m.switchesSettingOn() {
 		return manifestVersionSettings
 	}
@@ -817,7 +833,25 @@ func (m *Manifest) checkSettings(path string) error {
 	if m.ServerDataOnly != nil && m.Kind != KindDataApp {
 		return fmt.Errorf("%s declares \"serverDataOnly\", and only a data-app folder has one — remove the key", path)
 	}
+	if m.AllowedFolders != nil && m.Kind != KindDataApp {
+		return fmt.Errorf("%s declares \"allowedFolders\", and only a data-app folder has one in %s (an automation's is in its own file; a workflow's code names its Folders) — remove the key", path, ManifestName)
+	}
+	if err := CheckFolderList(m.AllowedFolders, AppFolderRoles); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
 	return nil
+}
+
+// SetAllowedFolders marks the folder as managing its Folder list and records
+// it, as pull and clone write it.
+func (m *Manifest) SetAllowedFolders(list []FolderEntry) {
+	if list == nil {
+		list = []FolderEntry{}
+	}
+	m.AllowedFolders = &list
+	if m.FormatVersion < manifestVersionFolderLists {
+		m.FormatVersion = manifestVersionFolderLists
+	}
 }
 
 // ManagesPipPackages reports whether push should sync the workflow's packages.

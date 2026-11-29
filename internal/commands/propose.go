@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -540,10 +541,11 @@ func passOwnDrafts(ctx context.Context, client *api.Client, folders []syncApplyF
 	var me string
 	for i := range folders {
 		line := &folders[i]
-		if line.Verdict != verdictRefused || line.Reason != syncReasonDraftOpen || len(line.Units) != 1 || line.Units[0].Draft == nil {
+		row := slices.IndexFunc(line.Units, func(u syncApplyUnitReport) bool { return u.Kind == "" })
+		if line.Verdict != verdictRefused || line.Reason != syncReasonDraftOpen || len(rowUnits(line.Units)) != 1 || line.Units[row].Draft == nil {
 			continue
 		}
-		u := &line.Units[0]
+		u := &line.Units[row]
 		d := u.Draft
 		if line.Kind == wfdir.KindModule {
 			if me == "" {

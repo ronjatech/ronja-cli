@@ -22,6 +22,7 @@ func newDatabaseSQLCmd() *cobra.Command {
 		env     string
 		maxRows int
 		timeout time.Duration
+		secret  string
 	)
 
 	cmd := &cobra.Command{
@@ -77,12 +78,24 @@ the server cannot honestly say: a statement that returned rows, more than one
 statement sent in one call, or a command whose result carries no count (DO,
 CALL, SET, TRUNCATE, COMMENT).
 
-This runs as the database's WRITE role, so it does DML and SELECT but cannot
-do DDL: CREATE, ALTER and DROP are refused by Postgres itself. Schema changes
-go through ` + "`ronja db migrate`" + `, which records them in the database's ledger.
+This runs as the database's write login, or as the login you name with
+--secret <secret-id>: the secret holding a write or custom login of this
+database. Name one to run a statement as an app's or a workflow's own login,
+for instance to call a function that admits only the app:
 
-If the database has no write role yet, the first statement fails saying so.
-Mint one with:
+  ronja db sql mdb-abc --secret <secret-id> "SELECT save_order(\$1, \$2)" --params '[42, "shipped"]'
+
+` + "`ronja api /api/v2/database/<id>/roles`" + ` lists the logins and their secret
+ids. An admin, owner or read login is refused. The call exits non-zero, with
+nothing on stdout, unless the server confirms it ran as the login you named.
+
+Either way it does DML and SELECT but cannot do DDL: CREATE, ALTER and DROP
+are refused by Postgres itself. Schema changes go through ` + "`ronja db migrate`" + `,
+which records them in the database's ledger.
+
+If the database has no write login yet and you name none, the statement fails
+saying so and lists the database's custom logins to pass with --secret. Or
+mint a write login with:
 
   ronja api -X POST /api/v2/database/<id>/user -d '{"access":"write","featureID":"<feature-id>"}'`,
 		// A third positional is unquoted SQL; refusing it beats a merged string
@@ -90,8 +103,14 @@ Mint one with:
 		Args: refusingRetiredEnv(&env, cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			databaseID := strings.TrimSpace(args[0])
+			secret = strings.TrimSpace(secret)
 			if databaseID == "" {
 				return fmt.Errorf("no database id given")
+			}
+			// An unset variable in `--secret "$ID"` must not quietly fall back to
+			// the whole-schema write login.
+			if secret == "" && cmd.Flags().Changed("secret") {
+				return fmt.Errorf("--secret is empty: name the secret id of a write or custom login of this database, or leave the flag out to run as its write login")
 			}
 			sql, err := querySQL(args[1:], file)
 			if err != nil {
@@ -115,9 +134,10 @@ Mint one with:
 			client := api.New(resolved.URL, resolved.Token)
 
 			result, err := client.DatabaseSQL(cmd.Context(), databaseID, api.DatabaseSQLInput{
-				SQL:     sql,
-				Params:  bound,
-				MaxRows: maxRows,
+				SQL:      sql,
+				Params:   bound,
+				MaxRows:  maxRows,
+				SecretID: secret,
 			}, timeout)
 			if err != nil {
 				return err
@@ -134,6 +154,18 @@ Mint one with:
 			// invisible; --json's envelope carries the field itself.
 			if !flagJSON {
 				reportRowsAffected(result.RowsAffected)
+			}
+
+			// The statement already ran, so its stderr narration above stands;
+			// but a result another login produced is not the one asked for, so
+			// neither stdout nor --out gets it.
+			if secret != "" && result.SecretID != secret {
+				// A server that names no login predates secretID, and such a
+				// server only ever ran SQL as the write login.
+				if result.SecretID == "" {
+					return fmt.Errorf("the statement ran, as the database's write login, not as --secret %s: the server predates --secret; it already took effect, so check its effect before running it again", secret)
+				}
+				return fmt.Errorf("the statement ran, as %s, not as --secret %s", result.SecretID, secret)
 			}
 
 			if out != "" {
@@ -167,6 +199,8 @@ Mint one with:
 	cmd.Flags().StringVar(&params, "params", "",
 		`bound parameters for $1, $2 … as a JSON array (e.g. '["a@b.c", 42]'). An element may itself be a list, bound as one Postgres array — match it with 'col = ANY($1)', not 'col IN ($1)'. An element {"embed": "<text>"} is bound as the text's vector, and one {"embedImage": "<file id>"} as a stored image's`)
 	bindRetiredEnvFlag(cmd, &env)
+	cmd.Flags().StringVar(&secret, "secret", "",
+		"run as this login: the secret id of a write or custom login of this database")
 	cmd.Flags().IntVar(&maxRows, "max-rows", 0,
 		"maximum rows to return (default: the server's cap)")
 	durationFlag(cmd, &timeout, "timeout", api.DefaultDatabaseSQLTimeout,

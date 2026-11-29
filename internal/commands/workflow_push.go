@@ -1207,6 +1207,13 @@ func (e existingTarget) Parameters() []api.WorkflowParameter {
 	return nil
 }
 
+// workflowGone is the refusal of a folder whose bound workflow no longer
+// exists, or that this credential lost access to.
+func workflowGone(f *folder) error {
+	return fmt.Errorf("workflow %s no longer exists on %s (or you lost access to it) — clone the workflow you meant into a fresh folder, or remove the binding from %s to start a new one",
+		f.Binding.WorkflowID, f.Resolved.URL, wfdir.ManifestPath(f.Root))
+}
+
 // inspectTarget reads the binding's current state without changing anything.
 //
 // Every refusal a push makes about the row it was pointed at lives here, so
@@ -1219,8 +1226,7 @@ func inspectTarget(ctx context.Context, client *api.Client, f *folder) (existing
 	wf, err := client.GetWorkflow(ctx, f.Binding.WorkflowID)
 	if err != nil {
 		if api.StatusOf(err) == 404 {
-			return existingTarget{}, fmt.Errorf("workflow %s no longer exists on %s (or you lost access to it) — clone the workflow you meant into a fresh folder, or remove the binding from %s to start a new one",
-				f.Binding.WorkflowID, f.Resolved.URL, wfdir.ManifestPath(f.Root))
+			return existingTarget{}, workflowGone(f)
 		}
 		if refusal := f.placeOwnRow(ctx, markers.KindWorkflow, f.Binding.WorkflowID, "", err); refusal != nil {
 			return existingTarget{}, refusal

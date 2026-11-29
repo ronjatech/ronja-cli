@@ -34,6 +34,14 @@ type fakeImportInstance struct {
 	inv     *fakeInventory
 	// changeLists answers the change-list upload and the migrations route.
 	changeLists *fakeChangeLists
+	// createdFolders are the Folders POST /filesystem/folders made, in order
+	// (guarded by wf.mu).
+	createdFolders []fakeFolder
+	// validatedAtCreate is how many validates wf had recorded at each create.
+	validatedAtCreate []int
+	// onCreateFolder, when set, runs as each Folder create arrives, before it
+	// is made.
+	onCreateFolder func(r *http.Request)
 
 	// searchHits answers GET /api/v2/search (feature lookup by name).
 	searchHits []api.SearchHit
@@ -60,6 +68,33 @@ type fakeImportInstance struct {
 	// spaceEchoMissing names the "METHOD path"s answered without the
 	// X-Ronja-Space echo, as an older pod would.
 	spaceEchoMissing map[string]bool
+}
+
+// createFolder is POST /filesystem/folders with featureID, in an organization
+// whose files are in Folders: a new top-level Folder of that feature, which
+// validate then resolves (movedFolders), or a 409 for a name the feature holds.
+func (f *fakeImportInstance) createFolder(w http.ResponseWriter, r *http.Request) {
+	var in struct{ FeatureID, Name, ParentID string }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.FeatureID == "" || in.Name == "" || in.ParentID != "" {
+		http.Error(w, `{"error":"featureID and name, and no parentID"}`, http.StatusBadRequest)
+		return
+	}
+	if f.onCreateFolder != nil {
+		f.onCreateFolder(r)
+	}
+	f.wf.mu.Lock()
+	defer f.wf.mu.Unlock()
+	for _, folder := range f.wf.movedFolders {
+		if folder.FeatureID == in.FeatureID && strings.EqualFold(folder.Name, in.Name) {
+			http.Error(w, `{"error":"a Folder of that name exists"}`, http.StatusConflict)
+			return
+		}
+	}
+	created := fakeFolder{ID: "fld-" + strings.ToLower(in.Name), Name: in.Name, FeatureID: in.FeatureID}
+	f.wf.movedFolders = append(f.wf.movedFolders, created)
+	f.createdFolders = append(f.createdFolders, created)
+	f.validatedAtCreate = append(f.validatedAtCreate, len(f.wf.validated))
+	writeJSON(w, map[string]string{"id": created.ID, "name": created.Name, "featureID": created.FeatureID})
 }
 
 // noSpaceEcho drops the X-Ronja-Space echo from whatever the handler writes.
@@ -171,6 +206,8 @@ func (f *fakeImportInstance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case p == "/api/v2/filesystem/folders" && r.Method == http.MethodPost:
+		f.createFolder(w, r)
 	case strings.HasPrefix(p, "/api/v2/codex/"):
 		id := strings.TrimPrefix(p, "/api/v2/codex/")
 		c, ok := f.codexes[id]

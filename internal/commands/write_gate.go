@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -39,8 +41,9 @@ import (
 // declares a "spaceID", adopted or not, unmanaged included: each target the
 // feature rule lets out of the stack's feature — or, where that rule does not
 // run, each target outside it — must be in the stack's Space, or the folder is
-// refused bind_space_mismatch. A folder write scope passes it only on a stack
-// in the organization's default Space.
+// refused bind_space_mismatch. A Folder is placed by its feature; before the
+// organization's files are in Folders a folder write scope passes it only on a
+// stack in the organization's default Space.
 //
 // WHAT IT CHECKS, per kind:
 //
@@ -72,11 +75,17 @@ import (
 //     An unreadable one is outside — nothing can say where it lands.
 //   - a table written by NAME (`{{ write('orders_daily') }}`): admitted; the
 //     runtime creates or reuses it in the run's own feature.
-//   - a folder write scope: a path every feature in the organization shares,
-//     so it is never "inside" a feature. Admitted only when a folder data
-//     source (`"kind": "folder", "write": true`) is bound IN THIS STACK to that
-//     path — a deliberate, per-stack decision, and nothing a new
-//     stack inherits.
+//   - a folder write scope, once the organization's files are in Folders: a
+//     Folder, which validate resolves to its feature. A Folder of the stack's
+//     own feature is inside; another feature's is admitted only when a folder
+//     data source (`"kind": "folder", "write": true`) is bound IN THIS STACK to
+//     its id or a path it is at or below. Where a deploy is planned, a folder
+//     its publish would refuse is refused folder_missing, unless it is a
+//     Folder missing by name in a feature, which the apply creates.
+//   - a folder write scope before that: a path every feature in the
+//     organization shares, so it is never "inside" a feature. Admitted only
+//     when a folder data source is bound IN THIS STACK to that path — a
+//     deliberate, per-stack decision, and nothing a new stack inherits.
 //
 // Anything else is refused `writes_outside_target`, naming the file and line
 // (or the manifest field), the target and — when it is readable — its feature.
@@ -127,6 +136,7 @@ var gateRefusalReasons = map[string]bool{
 	syncReasonWritesOutsideTarget: true,
 	syncReasonRunsOutsideTarget:   true,
 	syncReasonBindSpaceMismatch:   true,
+	syncReasonFolderMissing:       true,
 }
 
 // gateRefusalDetail is a refusal's detail as `sync apply` reports it. A gate
@@ -657,8 +667,7 @@ func placeWorkflowTarget(rule *spaceRule, t api.ValidateWriteTarget) error {
 		}
 		return rule.placeFeature(o, t.TargetFeatureID)
 	case api.WriteTargetFolder:
-		o.Target = "into the folder " + orUnknown(t.TargetPath)
-		return rule.placeFolder(o)
+		return rule.placeFolder(o, t)
 	}
 	rule.refuseUnplaced(o, "a kind of write this ronja does not know how to place in a Space — upgrade the CLI")
 	return nil
@@ -713,11 +722,20 @@ func judgeWorkflowTarget(auth writeAuthority, t api.ValidateWriteTarget) (gateOu
 		if norm, ok := wfdir.NormalizeFolderPath(path); ok && norm != "" {
 			path = norm
 		}
-		if _, ok := auth.boundAs(markers.KindFolder, path); ok && path != "" {
+		if _, ok := auth.boundFolder(t, path); ok {
 			return gateOutside{}, false
 		}
-		return gateOutside{Where: where, Target: fmt.Sprintf("into the folder %s", orUnknown(path)),
-			Why: "a path every feature of the organization shares, which only a folder write source (\"kind\": \"folder\", \"write\": true) bound to it in this stack admits"}, true
+		if !inFolders(t) {
+			return gateOutside{Where: where, Target: fmt.Sprintf("into the folder %s", orUnknown(path)),
+				Why: "a path every feature of the organization shares, which only a folder write source (\"kind\": \"folder\", \"write\": true) bound to it in this stack admits"}, true
+		}
+		// A folder its publish would refuse is refused where a deploy is
+		// planned (refuseRefusedFolders), not here.
+		if t.TargetFeatureID == "" || t.TargetFeatureID == auth.featureID {
+			return gateOutside{}, false
+		}
+		return gateOutside{Where: where, Target: fmt.Sprintf("into the Folder %s", orUnknown(path)), Feature: t.TargetFeatureID,
+			Why: fmt.Sprintf("a Folder of feature %s, which only a folder write source (\"kind\": \"folder\", \"write\": true) bound to it in this stack admits", t.TargetFeatureID)}, true
 	}
 	return gateOutside{Where: where, Target: fmt.Sprintf("a %q target %q", t.TargetKind, t.Arg),
 		Why: "a kind of write this ronja does not know how to place, so it cannot vouch for it — upgrade the CLI"}, true
@@ -726,10 +744,11 @@ func judgeWorkflowTarget(auth writeAuthority, t api.ValidateWriteTarget) (gateOu
 // workflowGateInput is the validate request a push of the LOCAL folder makes:
 // every file, resolved through the stack's codec, the folder's declared
 // parameters and runtime. live is the row the push would write (nil for a
-// create).
-func workflowGateInput(f *folder, local map[string]string, params []api.WorkflowParameter, live *api.Workflow) api.ValidateInput {
+// create); workflowID is the workflow the files are for, "" for a create.
+func workflowGateInput(f *folder, local map[string]string, params []api.WorkflowParameter, live *api.Workflow, workflowID string) api.ValidateInput {
 	return api.ValidateInput{
 		FeatureID:      f.Binding.FeatureID,
+		WorkflowID:     workflowID,
 		Entrypoint:     f.Manifest.Entrypoint,
 		Parameters:     params,
 		Files:          validateFilesOf(f.Codec, local),
@@ -778,6 +797,34 @@ func gateListedWorkflowRow(ctx context.Context, client *api.Client, f *folder, r
 		return fmt.Errorf("check where %s writes (POST /workflow/validate): %w — nothing was written", row.ID, err)
 	}
 	return gateWorkflowCandidate(ctx, client, f, in.Files, result)
+}
+
+// validateWorkflowNotFoundCode is validate's `code` for a workflowID that
+// names no workflow the caller reads (rworkflow.ValidateWorkflowNotFoundCode).
+// Wire contract: the server adds codes, never renames one.
+const validateWorkflowNotFoundCode = "workflow_not_found"
+
+// workflowNotFound reports that validate refused request in because its
+// workflowID names no workflow this credential reads.
+func workflowNotFound(err error, in api.ValidateInput) bool {
+	return in.WorkflowID != "" && api.StatusOf(err) == http.StatusNotFound && api.WireCodeOf(err) == validateWorkflowNotFoundCode
+}
+
+// workflowMovedOut is the refusal of a plan whose validate was refused a 400
+// naming its workflowID, when the workflow now lives in a feature other than
+// the stack's: the server resolved its Folders in the workflow's own feature.
+// nil when the 400 was for anything else.
+func workflowMovedOut(ctx context.Context, f *folder, err error, in api.ValidateInput) *managedRefusal {
+	if in.WorkflowID == "" || api.StatusOf(err) != http.StatusBadRequest {
+		return nil
+	}
+	row, gerr := f.client().GetWorkflow(ctx, in.WorkflowID)
+	if gerr != nil || row.FeatureID == in.FeatureID {
+		return nil
+	}
+	return &managedRefusal{Reason: syncReasonMovedOut, Detail: fmt.Sprintf(
+		"workflow %s, which %s records for stack %q, now lives in feature %s, not the stack's feature %s, so its Folders cannot be checked as a deploy into this stack would save. Move the workflow back into feature %s, or point the stack at feature %s in %s. Nothing was written",
+		in.WorkflowID, f.bindingFiles(), f.Stack, row.FeatureID, in.FeatureID, in.FeatureID, row.FeatureID, wfdir.ManifestName)}
 }
 
 // rowLanguageOnTheWire is languageOnTheWire for a stored row: the row's own
@@ -1068,12 +1115,7 @@ func planWriteGate(ctx context.Context, f *folder, files map[string]string, deci
 	if !f.gateApplies() {
 		return "", ""
 	}
-	creates := false
-	for _, d := range decisions {
-		if d.Creates() {
-			creates = true
-		}
-	}
+	creates := createsRow(decisions)
 	client := f.client()
 	var err error
 	switch f.Kind.Name {
@@ -1081,15 +1123,31 @@ func planWriteGate(ctx context.Context, f *folder, files map[string]string, deci
 		if !creates && !every {
 			return "", ""
 		}
-		var params []api.WorkflowParameter
-		if f.Manifest.ManagesParameters() {
-			params = f.wireParameters()
+		workflowID := f.Binding.WorkflowID
+		if creates {
+			workflowID = ""
 		}
-		in := workflowGateInput(f, files, params, nil)
+		var in api.ValidateInput
 		var result *api.ValidateResult
-		result, err = client.ValidateWorkflowFiles(ctx, in)
+		// Only this gate names the workflow: a deploy refuses a folder its
+		// publish would refuse (refuseRefusedFolders), and the stored addresses
+		// say which those are. The gates of a pull, a run, a test and a publish
+		// refuse none, so they name no workflow and judge a literal by its name.
+		// The one case that makes laxer: `wf publish` of a "Feature:/x" literal
+		// after that feature was renamed finds no feature, and its gate admits
+		// it unbound; the server's publish still resolves it through the stored
+		// address or refuses it.
+		in, result, err = validateForGate(ctx, f, files, workflowID)
 		if err == nil {
 			err = gateWorkflowCandidate(ctx, client, f, in.Files, result)
+		} else if workflowNotFound(err, in) {
+			return syncReasonLost, workflowGone(f).Error()
+		} else if r := workflowMovedOut(ctx, f, err, in); r != nil {
+			return r.Reason, r.Detail
+		}
+		if err == nil {
+			err = refuseRefusedFolders(result.WriteTargets)
+			f.namedFolders = namedFoldersOf(result.WriteTargets)
 		}
 	case wfdir.KindDataApp:
 		if (creates || every) && f.Manifest.ManagesAccess() {
@@ -1117,6 +1175,24 @@ func planWriteGate(ctx context.Context, f *folder, files map[string]string, deci
 		return e.Reason, e.Detail
 	}
 	return syncReasonLookupFailed, fmt.Sprintf("could not check where this folder writes before deploying it: %v — nothing was written", err)
+}
+
+// createsRow reports whether a folder's plan creates its row, which is when
+// a real apply's planWriteGate validates it.
+func createsRow(decisions []applyDecision) bool {
+	return slices.ContainsFunc(decisions, applyDecision.Creates)
+}
+
+// validateForGate is validate of a workflow folder's files as its push would
+// send them, for workflowID ("" for a create).
+func validateForGate(ctx context.Context, f *folder, files map[string]string, workflowID string) (api.ValidateInput, *api.ValidateResult, error) {
+	var params []api.WorkflowParameter
+	if f.Manifest.ManagesParameters() {
+		params = f.wireParameters()
+	}
+	in := workflowGateInput(f, files, params, nil, workflowID)
+	result, err := f.client().ValidateWorkflowFiles(ctx, in)
+	return in, result, err
 }
 
 // automationGateFiles are an automation folder's files parsed and resolved as

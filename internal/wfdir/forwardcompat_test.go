@@ -702,10 +702,10 @@ func TestFormatVersionSpellingsAllReachTheGate(t *testing.T) {
 		value   string
 		wantErr string
 	}{
-		{name: "integer", value: `11`, wantErr: "format version 11"},
-		{name: "trailing zero", value: `11.0`, wantErr: "format version 11.0"},
+		{name: "integer", value: `12`, wantErr: "format version 12"},
+		{name: "trailing zero", value: `12.0`, wantErr: "format version 12.0"},
 		{name: "exponent", value: `5e1`, wantErr: "format version 5e1"},
-		{name: "fractional", value: `10.5`, wantErr: "format version 10.5"},
+		{name: "fractional", value: `11.5`, wantErr: "format version 11.5"},
 		{name: "past float range", value: `1e999`, wantErr: "format version 1e999"},
 		// Not a number at all: refused on its own terms rather than ignored,
 		// because what the reader needs to know is that this file's format could
@@ -726,6 +726,7 @@ func TestFormatVersionSpellingsAllReachTheGate(t *testing.T) {
 		{name: "eight, spelled long", value: `8.0`, wantErr: "formatVersion"},
 		{name: "nine, spelled long", value: `9.0`, wantErr: "formatVersion"},
 		{name: "ten, spelled long", value: `10.0`, wantErr: "formatVersion"},
+		{name: "eleven, spelled long", value: `11.0`, wantErr: "formatVersion"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

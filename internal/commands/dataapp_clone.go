@@ -237,6 +237,11 @@ func writeDataAppClone(ctx context.Context, client *api.Client, resolved *config
 		manifest.SetAccess(source.DataAppAccess)
 	}
 	manifest.SetSettings(source.Description, false, source.ServerDataOnly)
+	// Only a list the app has: the key needs a newer ronja (format 11), which
+	// an app with no Folders should not cost a colleague.
+	if len(source.AllowedFolders) > 0 {
+		manifest.SetAllowedFolders(pulledFolderList(nil, source.AllowedFolders))
+	}
 	hooks.finishManifest(manifest)
 	hooks.appliedTitle(lock, source.Name)
 	if err := wfdir.SaveFolder(root, manifest, lock); err != nil {

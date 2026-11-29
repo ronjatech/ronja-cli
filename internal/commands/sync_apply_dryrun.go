@@ -227,7 +227,7 @@ func compareAutomationUnits(ctx context.Context, plan *plannedFolder) {
 	if err != nil {
 		return
 	}
-	rows, listErr := automationRowsOf(ctx, f.client(), f)
+	rows, listErr := plan.automationRows(ctx)
 	for i := range line.Units {
 		u := &line.Units[i]
 		if u.Action != string(applyActionUpdate) {

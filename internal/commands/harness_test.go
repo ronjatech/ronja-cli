@@ -344,9 +344,25 @@ type fakeInstance struct {
 	// posted file writes — the facts validate's writeTargets carry. Nil falls
 	// back to featureTables (tables only).
 	writeRows func(kind, id string) (fakeWriteRow, bool)
+	// movedFolders models an organization whose files are in Folders: each
+	// folder target is resolved against these top-level Folders, by id or by
+	// name (case-insensitively) in the validate request's feature
+	// (fakeResolveFolders). nil is an organization before the move.
+	movedFolders []fakeFolder
 	// noWriteTargets models an instance older than validate's writeTargets:
 	// the key is absent from every answer.
 	noWriteTargets bool
+	// folderRoles is what validate's folderRoles answers for a request naming
+	// a workflowID, by that id ("" for none); absent answers []. noFolderRoles
+	// models an instance older than the field.
+	folderRoles   map[string][]api.ValidateFolderRole
+	noFolderRoles bool
+	// failForecast is the status a validate naming a workflowID answers once
+	// passForecasts of them have passed: the write gate's validate names the
+	// same workflowID and comes first, so passing one fails the dry run's
+	// Folder-role forecast.
+	failForecast  int
+	passForecasts int
 	// validate is what POST /workflow/validate answers with. Nil means clean,
 	// which is what most tests want: the validate gate is not the subject.
 	validate *api.ValidateResult
@@ -1152,6 +1168,26 @@ func (f *fakeInstance) serveWrites(w http.ResponseWriter, r *http.Request) bool 
 		var in api.ValidateInput
 		decodeBody(f.t, r, &in)
 		f.validated = append(f.validated, in)
+		if f.failForecast != 0 && in.WorkflowID != "" && f.passForecasts > 0 {
+			f.passForecasts--
+		} else if f.failForecast != 0 && in.WorkflowID != "" {
+			http.Error(w, `{"error":"the forecast failed"}`, f.failForecast)
+			return true
+		}
+		// A workflowID that names no workflow here is refused, as
+		// rworkflow.validateScopeRecord refuses one the caller cannot read.
+		if in.WorkflowID != "" && f.workflows[in.WorkflowID] == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": fmt.Sprintf("workflowID %q names no workflow you can read", in.WorkflowID), "code": "workflow_not_found"})
+			return true
+		}
+		// One in another feature is a 400, as validateScopeRecord refuses it.
+		if wf := f.workflows[in.WorkflowID]; in.WorkflowID != "" && wf.FeatureID != in.FeatureID {
+			http.Error(w, fmt.Sprintf(`{"error":"workflow %s is in feature %q, not featureID %q"}`, wf.ID, wf.FeatureID, in.FeatureID), http.StatusBadRequest)
+			return true
+		}
 		result := f.validate
 		if result == nil {
 			result = &api.ValidateResult{Findings: []api.ValidateFinding{}}
@@ -1172,9 +1208,18 @@ func (f *fakeInstance) serveWrites(w http.ResponseWriter, r *http.Request) bool 
 		// writeTargets, computed from the POSTED files as the server does
 		// (write_targets_fake_test.go) — unless the test staged
 		// its own, or an instance older than the field (noWriteTargets).
+		if result.FolderRoles == nil && !f.noFolderRoles {
+			computed := *result
+			computed.FolderRoles = f.folderRoles[in.WorkflowID]
+			if computed.FolderRoles == nil {
+				computed.FolderRoles = []api.ValidateFolderRole{}
+			}
+			result = &computed
+		}
 		if result.WriteTargets == nil && !f.noWriteTargets {
 			computed := *result
 			computed.WriteTargets = fakeWriteTargets(in.Files, f.writeTargetRow)
+			fakeResolveFolders(computed.WriteTargets, f.movedFolders, in.FeatureID, in.WorkflowID)
 			result = &computed
 		}
 		// resolved.workflowIDs / agentIDs: the run edges of the POSTED files,

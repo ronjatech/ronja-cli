@@ -7,10 +7,12 @@ import (
 )
 
 // applyFolderOut is what applyFolder learns beside its verdict: metric
-// adoptions and the per-unit outcomes the per-file loops report.
+// adoptions, the per-unit outcomes the per-file loops report, and the row each
+// unit's push wrote to (path → id; "" for a workflow, data app or module).
 type applyFolderOut struct {
 	adopted  map[string]string
 	outcomes map[string]unitOutcome
+	ids      map[string]string
 }
 
 type unitOutcome struct {
@@ -24,12 +26,23 @@ func (o *applyFolderOut) set(path, outcome, detail string) {
 	o.outcomes[path] = unitOutcome{outcome: outcome, detail: detail}
 }
 
+func (o *applyFolderOut) setID(path, id string) {
+	if id == "" {
+		return
+	}
+	if o.ids == nil {
+		o.ids = map[string]string{}
+	}
+	o.ids[path] = id
+}
+
 // automationFiles records the outcome of each file the automation loop reached.
 func (o *applyFolderOut) automationFiles(push *automationPushResult) {
 	if push == nil {
 		return
 	}
 	for _, file := range push.Files {
+		o.setID(file.Path, file.AutomationID)
 		switch file.Outcome {
 		case automationOutcomeCreated, automationOutcomeUpdated, automationOutcomeUnchanged, automationOutcomeDeleted:
 			o.set(file.Path, unitOutcomeApplied, "")
@@ -50,6 +63,7 @@ func (o *applyFolderOut) pipelinePushed(push *pipelinePushResult) {
 		return
 	}
 	for _, file := range push.Files {
+		o.setID(file.Path, file.TableID)
 		switch file.Outcome {
 		case pushOutcomeRefused, pushOutcomeBuildFailed, pushOutcomeDocsFailed:
 			o.set(file.Path, unitOutcomeRefused, file.Error)
@@ -59,6 +73,7 @@ func (o *applyFolderOut) pipelinePushed(push *pipelinePushResult) {
 		o.set(path, unitOutcomeApplied, "")
 	}
 	for _, metric := range push.Metrics {
+		o.setID(metric.Path, metric.MetricID)
 		if metric.Outcome == metricOutcomeUpToDate && (metric.Tags == nil || metric.Tags.Outcome != tagOutcomeFailed) {
 			o.set(metric.Path, unitOutcomeApplied, "")
 		}
@@ -117,6 +132,17 @@ func settleUnitOutcomes(line *syncApplyFolderReport, kind wfdir.Kind, known map[
 			u.Outcome = unitOutcomeNotAttempted
 		default:
 			u.Outcome, u.OutcomeDetail = unitOutcomeRefused, line.Detail
+		}
+	}
+}
+
+// nameCreatedRows gives each create unit that went live the id of the row its
+// push made. A Folder unit has no row of its own to name.
+func nameCreatedRows(line *syncApplyFolderReport, ids map[string]string) {
+	for i := range line.Units {
+		u := &line.Units[i]
+		if u.Kind == "" && u.Action == string(applyActionCreate) && u.Outcome == unitOutcomeApplied {
+			u.ID = ids[u.Path]
 		}
 	}
 }

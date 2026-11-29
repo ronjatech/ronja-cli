@@ -1830,9 +1830,9 @@ before uploading anything. See [Asking for approval: `ronja propose`](#asking-fo
 without touching live data, run it against a dev Space's own database first —
 see [Testing without touching live data: a dev Space](#testing-without-touching-live-data-a-dev-space).
 
-**`db sql` is DML only.** It runs as the database's *write* role, which has no
-CREATE privilege, so DDL is refused by Postgres itself rather than filtered
-here. Schema changes go through `db migrate`, which runs as the owner and
+**`db sql` is DML only.** It runs as the database's *write* role, or as the
+write or custom login `--secret <secret-id>` names; neither has the CREATE
+privilege, so DDL is refused by Postgres itself rather than filtered here. Schema changes go through `db migrate`, which runs as the owner and
 ledgers what it did.
 
 **Data that depends on the app's rows goes through `db sql`, not a migration.**
@@ -2332,11 +2332,29 @@ why the third one exists:
   data only: on` with each setting `ronja.json` declares. `true` for `useDedicatedCompute` or
   `serverDataOnly` stamps `formatVersion` 10, because an older CLI would push
   the folder with the setting off; set by hand, it needs `"formatVersion"` 10
-  in the same edit, and push, propose and `sync` refuse it below 10. Other
-  settings stay on the app's or workflow's page in Ronja: an app's folder
-  grants, a workflow's approval defaults (or name approvers in code,
-  `tools.requireApproval(approvers=[...])`), and turning off a legacy pre-run
-  gate.
+  in the same edit, and push, propose and `sync` refuse it below 10.
+
+  A data app's **Folder list**, `allowedFolders`, is a setting of its own:
+  `[{"folder": "Uploads", "role": "upload"}]`, role `read` or `upload` for the
+  app's guests and `server` for its own code. Each `folder` names its Folder
+  as Ronja's naming rule reads it, in the stack's feature: its name there
+  (`"Uploads"`, `"Uploads/2026"`), a feature's address (`"Sales:/"`) or its
+  id, and is sent as written, so a name deploys to every stack. Absent leaves
+  the app's list alone (an older `ronja`, which has no such key, keeps it);
+  `[]` clears it; a list makes the app's give the same roles on the same
+  Folders, compared as a set by the names a read gives, case folded. A read
+  names each Folder for you (`folder` beside `folderID`, its name in the
+  app's feature or its address), and by its id alone where you can't open it,
+  so `app clone` (for an app that has one) and `pull` (once the file has the
+  key) write those names, and a pull then an unchanged push writes nothing. A
+  Folder renamed since is not followed: the push sends the old name and Ronja
+  refuses it, naming the entry. A list changed in Ronja since your last sync
+  is drift. The key stamps `formatVersion` 11, because an older CLI would push
+  the app without it; set by hand, it needs `"formatVersion"` 11. Each entry
+  is capped at you, as a save in Ronja is. Other settings stay on the app's or
+  workflow's page in Ronja: a workflow's approval defaults (or name approvers
+  in code, `tools.requireApproval(approvers=[...])`), and turning off a legacy
+  pre-run gate.
 
 - **`.ronja/state.json`** — the sync baseline, never committed (`clone` and
   `init` write `.ronja/.gitignore` containing `*`). One entry per (instance,
@@ -2388,7 +2406,7 @@ and `pipeline` share one manifest format:
   write target, as an output or as a run edge**; **8 is a non-empty
   `pipPackages` list**; **9 is a stack's Space (`spaceID`), or two stacks on
   one organization**; **10 is `useDedicatedCompute` or `serverDataOnly` set to
-  `true`**.
+  `true`**; **11 is a data app's `allowedFolders`**.
 
 - **`stacks` and `ronja.lock.json`.** See **Stacks** below.
 
@@ -2674,7 +2692,7 @@ apply:
 | refusal | where | why |
 |---|---|---|
 | `space_mismatch` | every acting command | the stack's feature is not in its `spaceID` — a feature id pasted from Main into the dev stack, say |
-| `bind_space_mismatch` | `sync check`, `sync apply` (dry run included), every push, `wf test`, `wf run`, `app test` and `pull` | the folder would write or run a row in another Space, or in no feature (which is in no Space): what the write gate reads the code and grants to write or run — an output, a table written by id, a codex, a docs file's table, an automation's `model` or `feature` reference, a workflow or Saved Agent it runs, whether or not its dependency says `"run": true` — and any dependency declared `"write": true` or `"run": true`. In a folder that is not adopted, the row the folder itself deploys (its workflow, app or module, or a pipeline's table, by the id its lock records) is placed too, by the push that reads it and by `sync check`: one in another Space, or one this credential gets a 403 on, is refused before anything is written. A secret is the Space's own: one bound, or named by id, in another Space is refused however it is used. So is every folder write scope (`saveFile`, a write-mode `{{ file() }}`) on a stack outside the organization's default Space, because a run's file writes land in the default Space whatever its feature's Space: a Dev stack writes a table in its own feature instead. Reads of another Space are allowed — a read bind, a module, a `mailbox` — and a raw id the code only reads there is a `sync check` warning: declare it as a dependency, so this stack gets its own |
+| `bind_space_mismatch` | `sync check`, `sync apply` (dry run included), every push, `wf test`, `wf run`, `app test` and `pull` | the folder would write or run a row in another Space, or in no feature (which is in no Space): what the write gate reads the code and grants to write or run — an output, a table written by id, a codex, a docs file's table, an automation's `model` or `feature` reference, a workflow or Saved Agent it runs, whether or not its dependency says `"run": true` — and any dependency declared `"write": true` or `"run": true`. In a folder that is not adopted, the row the folder itself deploys (its workflow, app or module, or a pipeline's table, by the id its lock records) is placed too, by the push that reads it and by `sync check`: one in another Space, or one this credential gets a 403 on, is refused before anything is written. A secret is the Space's own: one bound, or named by id, in another Space is refused however it is used. Before the organization's files are in Folders, so is every folder write scope (`saveFile`, a write-mode `{{ file() }}`) on a stack outside the organization's default Space, because a run's file writes land in the default Space whatever its feature's Space: a Dev stack writes a table in its own feature instead. Once they are, a Folder belongs to its feature and is placed by it like any row. Reads of another Space are allowed — a read bind, a module, a `mailbox` — and a raw id the code only reads there is a `sync check` warning: declare it as a dependency, so this stack gets its own |
 | `address_space_mismatch` | wherever an address resolves | the row an address resolves to, read by its own id, is in another Space than the stack's, or the other folder's stack of the same name declares a different Space. A read is refused too: an address resolves within one Space, and reading another Space's row is a bind by id |
 | `space_header_unsupported` | every command on the stack, reads included, at exit 2 | a response to a request naming the stack's Space did not echo it in `X-Ronja-Space`: the instance does not honour the Space header, so that request may have acted in its default Space |
 | `space_unavailable` | the same | the signed-in person cannot enter the stack's Space, or it no longer exists (the server's 409). An Admin includes them on the Space's page, or someone who can signs in |
@@ -2791,10 +2809,11 @@ confirmation, so an output literal it cannot place (its line names the id more
 than once) refuses the command naming `file:line`, and nothing is written.
 
 A folder that writes files (a `"kind": "folder"` write dependency) is not
-declared on a stack outside the organization's default Space, since every deploy
-of it there would be refused `bind_space_mismatch`; it is reported as
+declared on a stack outside the organization's default Space, whether or not
+the organization's files are in Folders; it is reported as
 `folder_write_outside_default_space`, counted in the exit code, and its raw ids
-are not lifted.
+are not lifted. Once the files are in Folders a save into a Folder of the
+stack's own feature needs no such dependency, and the write gate admits it.
 
 A push of one folder opens its report with the stack it deployed through and
 its Space (`Stack:      dev · Space Dev`), as `sync apply` names them in its
@@ -3585,13 +3604,23 @@ Two more keys on a dependency say what the folder's code does to the row:
 - **`"kind": "folder", "write": true` — a folder write scope.** A path in the
   organization's file system the code writes files into (`{{ file('/exports',
   'write') }}`, `tools.saveFile(…, folder='/exports')` — a write-mode `file`
-  marker's argument IS the folder scope). A folder belongs to no feature —
-  every feature of the organization shares it — so the write gate admits a
-  write into it only for a stack that binds this dependency to that path
-  (`"bind": {"exports": "/exports"}`), compared EXACTLY in the server's
-  normalized form (one leading `/`, no trailing `/`, duplicate slashes
-  collapsed; `wfdir.NormalizeFolderPath`): there is no prefix match, so
-  `/exports/daily` needs a bind of its own. Nothing is substituted into the code: the bind
+  marker's argument IS the folder scope). Where the organization's files are
+  in Folders, the path starts with its Folder (`'Files/exports'`, a Folder's
+  id, or a feature's address) and a path naming none, such as `/exports`, is
+  refused at publish. There a Folder belongs to its feature: a save into a
+  Folder of the stack's own feature needs no dependency at all, and one into
+  another feature's Folder needs this dependency bound to that Folder: to the
+  Folder's id (`"fld-…"`) or to a path the save is at or below, such as the
+  address the path starts with (`"Finance:/"`, which admits a save anywhere in
+  that Folder) or `"Reports/2026"`. A bound path is compared as the server
+  names folders, segment by segment and case-insensitively (`"Finance:/"`
+  admits `finance:/out`), a Folder's id exactly. Before that a
+  folder belongs to no feature and every feature of the organization shares
+  it, and the write gate admits a write into it only for a stack that binds
+  this dependency to that path (`"bind": {"exports": "/exports"}`), compared
+  EXACTLY in the server's normalized form (one leading `/`, no trailing `/`,
+  duplicate slashes collapsed; `wfdir.NormalizeFolderPath`): there is no
+  prefix match, so `/exports/daily` needs a bind of its own. Nothing is substituted into the code: the bind
   is the stack's permission, not a rewrite. A folder is declared only with
   `write`, and its bind must be a path, not the root, with no `.` or `..`.
 - **`"output": true` — the folder's OWN output, by logical name.** The alias is
@@ -5927,6 +5956,21 @@ are each a silent failure:
 }
 ```
 
+**`allowedFolders`** is the automation's Folder list, `[{"folder": "Reports",
+"role": "add"}]`, role `read` (open its files) or `add` (save files into it).
+It follows an app's (see the settings above): each `folder` a name in the
+stack's feature, an address or an id, sent as written and resolved by Ronja
+at save; absent keeps the automation's list, which is also all an older
+`ronja` sends; the push compares it with the row's exactly, as a set by the
+names a read gives (an entry `read` on a Folder the row lists for `add` is a
+change, which narrows it), while only the dry run's `folderRoles` lets an
+`add` cover a `read`; `pull` and `import feature` write the names a read gives
+you, and warn of an entry they can write only by its id (a Folder you can't
+open, or a name the read could not give), which names it in this organization
+only; a renamed Folder is refused at push, naming the entry. Each entry is capped at
+you, and a mail- or email-triggered automation's list may leave it one `add`
+Folder at most.
+
 ### `references` belong to an inline `agent` action, and nothing else
 
 Only an inline `agent` action runs under the automation's own reference set, so a
@@ -7129,7 +7173,33 @@ that stopped there would be a repository of unpublished drafts reported as a
 deploy. ⚠️ The automation kind has no draft at all: the automation loop writes production directly, so "apply
 publishes" must not be read as "everything goes through a reviewable draft".
 
-**It adds no writer.** Every byte it sends is sent by a loop that already exists,
+**Folders the workflows save into.** In an organization whose files are in
+Folders, each Folder a workflow folder's code saves into by name in its stack's
+feature is a unit of the first workflow folder (in run order) that names it,
+`"kind": "Folder"` with its name as `path`, one per feature and name compared
+case-insensitively (`sync_apply_folders.go`). A `--dry-run` lists it `create`
+while validate reports it `missing` and `unchanged` once it exists, so a change
+list shows a new one as its own row and the deploy's re-plan holds it like any
+unit. A real apply takes a new workflow's Folders from its plan-time gate and
+asks validate again for every other workflow folder before it pushes
+anything, refuses one that saves into a folder it cannot create
+(`folder_missing`), and creates what is still missing first, with POST
+`/filesystem/folders` (`featureID`, `name`), naming each on stderr before it
+does: one created since the plan is skipped, one deleted since is made again.
+It lists the same Folders the dry run does, each with its own outcome: created
+is `create` `applied`; one that already existed, or whose create answered 409
+because another deploy made it meanwhile, is `unchanged` `applied`; a failed
+create is `refused`, and refuses only the folders validate reports it missing
+for; a create that got no answer has no outcome (it may have landed), and its
+folders are `unknown` (`unanswered`); a Ctrl-C there reads `interrupted`, and the
+Folders not yet created are `not_attempted`; one whose every such folder is
+already refused is `not_attempted`, never created. The summary's `created`
+counts the Folders made. A validate that fails there refuses nothing: that folder's Folders are
+not listed, and its publish refuses one that is really missing. It creates only
+under `--allow-create`, never renames or deletes a Folder, and a later push
+that fails leaves the Folder it made.
+
+**It adds no writer but the Folder create above.** Every other byte it sends is sent by a loop that already exists,
 under that loop's own guards. What it adds is refusal — and the local half of
 every refusal comes from `sync_decision.go`, which is also what `--dry-run`
 prints, so the preview and the run cannot disagree about what apply will attempt.
@@ -7141,11 +7211,14 @@ prints, so the preview and the run cannot disagree about what apply will attempt
 | `would_create` | nothing is bound to this unit — a `.sql` file, a `metrics/*.json` file, an automation `.json`, or a draft-kind folder — so a push would MAKE a row. There is no delete verb to undo one (cascade and purge are `HumanOnly`), and a CI runner that discards its checkout loses the created ids in `ronja.lock.json` and creates again next run — unless the folder is ADOPTED, whose ids the server keeps (see "Server-side state: adopted folders"), so a lost lock is never a create there |
 | `no_drift_anchor` | an automation the folder is bound to and has never recorded agreeing with. An empty `LockAutomation.UpdatedAt` disarms **both** guards at once, so the write would overwrite whatever moved AND flip `enabled` false→true on a row somebody paused during an incident |
 | `manifest_rewrite` | acting here would rewrite a committed `ronja.json` — `adoptStack` adopting a stranded lock stack, or `Manifest.Record` dropping an `instances[]` entry superseded by the **named** stack. Migration stays a per-folder act somebody watched |
+| `no_folder_roles` | a workflow folder's dry run asked `POST /workflow/validate` which Folder roles publishing its code gives, and the instance answered no `folderRoles`: it is older than this CLI, so nothing can show the roles to a person approving, and the dry run says so (`unknown`) rather than "none". Deploy once the instance is upgraded, or use a matching `ronja` |
 | `draft_open` | a workflow, data-app or module folder with no local baseline (a fresh checkout, CI, a change list's copy), whose recorded live version is still live's, while a draft of its row is open: nothing here can say what the draft holds. Reported only when the draft is all that refuses: what the push would still refuse with the draft gone (the title rule against live, a workflow's runtime or language, an app's entrypoint) is reported as `not_deployed` instead. A dry run's unit carries `draft` (`id`, `updatedAt`, and for a module `drafterUserID` and `updatedBy`); the real apply's line names the draft in its detail. `draft_open` was split out of `not_deployed`: a script that matched `not_deployed` for this refusal should match both. Discard the draft (`ronja wf discard`, `app discard`, `module discard`) and apply again; `ronja propose` lets your own draft through for the approval to show. A checkout with a local baseline is not refused for its own pushed draft: the push compares the draft with the baseline |
 | `orphaned_file` | rename detection: a table, metric or automation this stack binds whose file is gone, with no `moved` or `removed` entry covering it. Apply never infers a rename (which would be a create plus an orphan) or a delete from a missing file; the single-folder pipeline push only NOTES it |
 | `address_unresolved`, `address_stack_mismatch`, `address_not_adopted`, `address_folder_unreadable`, `address_not_written` | a dependency declared by address did not resolve for this stack — see "Dependencies by address" under `ronja bind`. Under `--allow-create` an address whose row the same run deploys is deferred instead (below) |
 | `writes_outside_target` | an ADOPTED folder would write outside its stack's feature through something no write source of that stack binds — a docs sidecar's table prose included — see "The write gate". At plan time for a workflow or app the run would create (so a refused folder leaves no row behind), for a pipeline's docs sidecars, and for every folder in a `--dry-run`; inside the push for every write |
 | `no_write_targets` | an ADOPTED workflow folder's, or one on a stack with a Space, validate came back with no `writeTargets` at all: the instance is older than this CLI, so nothing can say where the code writes, and the gate refuses rather than admit it — upgrade the instance, use a matching `ronja`, or `sync unmanage` the stack. Its own reason so a script does not read "writes another feature" for "instance too old" |
+| `folder_missing` | in an organization whose files are in Folders, a workflow folder (adopted, or on a stack with a Space) saves into a folder its publish would refuse and the deploy cannot create: a path validate cannot resolve to a Folder (a Folder id that is gone, an ambiguous feature address, a feature you do not reach, a first segment no Folder can be named), more than 16 save paths, or an existing Folder you may not give the workflow add on while it holds no save grant there. Validate reports such a target with `refusal` and without `missing`; the refusal names each save and prints the server's reason. Change the folder the save names and deploy again. A Folder missing by name (`missing`) is not refused: it is a `Folder` unit the apply creates (below). Checked only where a deploy is planned: `ronja propose` and `sync apply --dry-run` (every folder), and `sync apply` before it pushes anything. `sync check` on a stack with a Space refuses the same folders, but judges what the code may reach, not what an apply would create: a Folder missing by name shows as a `create` row only in `ronja propose` and `sync apply --dry-run`. A `pull`, `wf run`, `wf test`, `wf publish` or push of the folder goes through; the publish itself refuses a missing Folder |
+| `folder_not_created` | a Folder the folder's workflow saves into does not exist, and `sync apply` could not create it (POST `/filesystem/folders` refused it: a computer's credential, or a person who may not create a table in the feature). The server's words follow, a Space's refusal of the create included; nothing of the folder was pushed, and its `Folder` unit is `refused`. A 409 is not this: the Folder exists, and the apply carries on. Without `--allow-create` the same Folder is `would_create` instead, a dry run included |
 | `runs_outside_target` | an ADOPTED folder would run a workflow or saved agent outside its stack's feature that no `"run": true` dependency of that stack binds — see "The write gate" → run edges. Same timing as `writes_outside_target` |
 | `no_feature` | an ADOPTED folder whose selected stack names no `featureID`: it would deploy unclaimed and ungated. Add the feature, or mark the stack `"unmanaged": true` |
 | `cyclic_dependency` | a pipeline folder's files read each other in a loop (`topoOrder`), or two pipeline FOLDERS read each other's tables by address — neither has an order to build in |
@@ -7571,6 +7644,9 @@ instance did not answer, since the write may have landed:
 {"path": "nightly.json", "action": "create", "outcome": "refused", "outcomeDetail": "…"}
 ```
 
+A `create` unit whose outcome is `applied` also carries **`id`**: the row it
+made, as an `update` unit's names the row it wrote. A Folder unit carries none.
+
 ## Asking for approval: `ronja propose`
 
 ```bash
@@ -7773,7 +7849,23 @@ What it does:
    is sent, as `app push` refuses it: the wire would replace what is not
    UTF-8, so the app would deploy unlike its folder and its draft.
    `sync apply --dry-run --json` reports that fingerprint as each data-app
-   folder's `previewDigest`.
+   folder's `previewDigest`. It also reports, on each unit that gives a
+   Folder role its live definition does not, `folderRoles: [{folder,
+   folderID, feature, role, literal}]`, which the person approving sees as
+   one fact per role, and which the deploy is held to: a role the plan does
+   not show is refused before anything is written. An automation's or data
+   app's are the entries of its `allowedFolders` the live list does not
+   cover, as the file names them (`feature` the stack's for a name, absent
+   for an address or an id; no `folderID`), every entry when the live list
+   can't be read. A workflow's are what `POST /workflow/validate` forecasts
+   publishing its code gives beside the live workflow: `read` for a
+   `{{ file('Inbox', 'read') }}` marker and `add` for a save, on the Folder
+   the grant lands on (`folderID`, and `folder` as the read names it), with
+   `literal` where the code names that Folder otherwise (`Reports/2026` for
+   add on Reports); before the organization's files are in Folders, `write`
+   for a save. A unit held back only by your own open draft (`draft_open`)
+   reports its roles too, since propose lets it through. An instance too old
+   to forecast a workflow's leaves the folder `unknown`, `no_folder_roles`.
 4. **Waits for Ronja's deploy to check it**, up to a minute. Before the list
    is stored, Ronja plans the uploaded copy with the `ronja` its deploy runs,
    as your credential and writing nothing, and stores the list only when that
@@ -7888,7 +7980,8 @@ ronja propose wait changelist-… --json         # {id, status, reason, result, 
 ```
 
 `wait` reads the list (`GET /api/v2/change-list/:id?omit=plan`, so never its
-SQL) until it ends, and prints what happened. It only reads: it never
+SQL) until it ends, and prints what happened. In `--json`, `decidedAt` is set by
+an approve or by a person's reject in Ronja. It only reads: it never
 approves, rejects or deploys, and stopping it leaves the list as it is.
 
 | The list ends | `wait` prints | Exit |
@@ -8971,7 +9064,8 @@ purpose).
 | a table or codex (a docs sidecar's table included) | it is in the stack's own feature (readable, and its feature is the stack's), or it is the id a `"write": true` dependency of its kind is bound to IN THIS STACK; a sidecar's table is also admitted when an address dependency resolved its alias (a table this repository manages in the stack) |
 | a feature (an automation reference) | it is the stack's own feature (`"@feature"`), or a `"kind": "feature", "write": true` dependency is bound to it IN THIS STACK |
 | a table written by name (`{{ write('orders_daily') }}`) | always — the runtime creates or reuses it in the run's own feature |
-| a folder write scope | a `"kind": "folder", "write": true` dependency is bound in this stack to that path |
+| a folder write scope, once the organization's files are in Folders | it is a Folder of the stack's own feature, or a `"kind": "folder", "write": true` dependency is bound in this stack to its Folder's id or to a path it is at or below (the feature address its path starts with included), compared case-insensitively, the id exactly. Where a deploy is planned, a folder its publish would refuse is refused `folder_missing` |
+| a folder write scope, before that | a `"kind": "folder", "write": true` dependency is bound in this stack to that path |
 | anything this credential cannot read | never — nothing can say which feature it is in |
 
 An `output` dependency is not a write source: bound to a table in another
@@ -9009,7 +9103,8 @@ manages it deploys this stack somewhere else, which a stack block copied from
 another stack also looks like. A single-folder command prints it (`Note:` on
 stderr); `sync apply` puts it on the folder's `notes`, a `--dry-run` included.
 
-**Folder writes, and why they are declared rather than flagged.** A folder is a
+**Folder writes, and why they are declared rather than flagged.** Before an
+organization's files are in Folders, a folder is a
 path, shared by every feature of the organization, so it can never be "inside"
 a stack's feature, and a second stack in the same organization writes the same
 folder as the first. A per-run `--allow-folder-writes` would have to be passed

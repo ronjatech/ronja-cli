@@ -140,6 +140,11 @@ type DataApp struct {
 	// Scratch is present only on a test app, which `ronja app test` makes and
 	// no folder can hold.
 	Scratch *DataAppScratch `json:"scratch,omitempty"`
+	// AllowedFolders is the app's Folder list: read and upload for its
+	// guests, server for its own code. Not part of DataAppAccess, whose seven
+	// lists a folder manages all or none: this one a folder manages on its own
+	// (wfdir.Manifest.AllowedFolders).
+	AllowedFolders []FolderListEntry `json:"allowedFolders"`
 }
 
 // DataAppScratch is a test app's own part of its row.

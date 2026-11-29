@@ -25,14 +25,18 @@ type DatabaseSQLInput struct {
 	SQL string `json:"sql"`
 	// Params bind $1, $2 … as RAW JSON, never []any: a float64 decode would
 	// silently change a bigint id past 2^53.
-	Params  []json.RawMessage `json:"params,omitempty"`
-	MaxRows int               `json:"maxRows,omitempty"`
+	Params   []json.RawMessage `json:"params,omitempty"`
+	MaxRows  int               `json:"maxRows,omitempty"`
+	SecretID string            `json:"secretID,omitempty"`
 }
 
 // DatabaseSQLResult is the POST :id/sql response. No omitempty anywhere: `ronja
 // db sql --json` emits it verbatim, and its shape must not depend on the answer.
 type DatabaseSQLResult struct {
 	DatabaseID string `json:"databaseID"`
+	// SecretID is the login the statement ran as. Empty means a server that
+	// predates it, which ignored any secretID it was sent.
+	SecretID string `json:"secretID"`
 	// Result is the CSV, header included; empty for a statement with no result
 	// set, which is not the same as no rows.
 	Result   string `json:"result"`

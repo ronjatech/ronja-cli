@@ -23,6 +23,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -150,10 +151,10 @@ type Automation struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	// Prompt is the inline-agent action's instructions. On the workflow and
-	// saved_agent kinds it is the SENTINEL no-op string the server stamps at
-	// create — not empty, and never masked on read: the row carries the literal
-	// sentinel, which is why a file declaring `prompt` beside either kind is
-	// refused rather than compared.
+	// saved_agent kinds the server reads it back empty: the row keeps a
+	// SENTINEL no-op string there for old scheduler instances, and a write
+	// never changes it, which is why a file declaring `prompt` beside either
+	// kind is refused rather than compared.
 	Prompt string `json:"prompt"`
 
 	// TriggerKind is IMMUTABLE. UpdateAutomationInput carries no field for it,
@@ -232,6 +233,14 @@ type Automation struct {
 	// references — there is no second call to make.
 	Action *AutomationAction `json:"action"`
 
+	// AllowedFolders is the automation's Folder list: the Folders its
+	// definition gives it read or add on.
+	AllowedFolders []FolderListEntry `json:"allowedFolders"`
+	// NoFolderList reports a read with no allowedFolders key: an instance
+	// older than the Folder list, which would drop one sent to it. One that
+	// keeps lists always sends the key, [] when empty.
+	NoFolderList bool `json:"-"`
+
 	// EmailAddress / WebhookURL are the resolved per-automation receiver for an
 	// email or webhook trigger, computed by the handler rather than stored.
 	// Empty for the other kinds, and empty when the deployment has no ingest
@@ -253,6 +262,24 @@ type Automation struct {
 	// single-row GET carries it; nil on every other route, on a row no
 	// repository manages, and on an instance older than the field.
 	ManagedBy *ManagedBy `json:"managedBy,omitempty"`
+}
+
+// UnmarshalJSON decodes a, noting whether the read sent allowedFolders at all
+// (NoFolderList): a key sent as null is sent, and only an absent one is an
+// older instance.
+func (a *Automation) UnmarshalJSON(data []byte) error {
+	type plain Automation
+	var keys struct {
+		AllowedFolders json.RawMessage `json:"allowedFolders"`
+	}
+	if err := json.Unmarshal(data, (*plain)(a)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	a.NoFolderList = keys.AllowedFolders == nil
+	return nil
 }
 
 // Normalize replaces nil slices with empty ones.
@@ -366,6 +393,9 @@ type CreateAutomationInput struct {
 	ApprovedToolGroups []string              `json:"approvedToolGroups,omitempty"`
 
 	Action *AutomationActionInput `json:"action,omitempty"`
+	// AllowedFolders gives the new automation its Folder roles, capped at the
+	// person creating it.
+	AllowedFolders []FolderListEntry `json:"allowedFolders,omitempty"`
 	// Managed is the repository address this create claims, in the create's own
 	// transaction (backend resource/rmanaged). Nil — no key — for a folder that
 	// has no folder id, which is every create a legacy folder makes.
@@ -425,6 +455,9 @@ type AutomationPatch struct {
 	RateLimitPerDay    *int `json:"rateLimitPerDay,omitempty"`
 
 	Action *AutomationActionInput `json:"action,omitempty"`
+	// AllowedFolders replaces the Folder list; nil keeps it, which is what an
+	// older CLI, which has no such field, always sends.
+	AllowedFolders *[]FolderListEntry `json:"allowedFolders,omitempty"`
 }
 
 // Empty reports a patch that would change nothing, so a caller can skip the
@@ -443,7 +476,7 @@ func (p AutomationPatch) Empty() bool {
 		p.WatchedTableIds == nil &&
 		p.MailboxID == nil && p.MailboxFilter == nil &&
 		p.RateLimitPerMinute == nil && p.RateLimitPerDay == nil &&
-		p.Action == nil
+		p.Action == nil && p.AllowedFolders == nil
 }
 
 // automationPath is the single-row route, escaped once so a caller cannot forget.

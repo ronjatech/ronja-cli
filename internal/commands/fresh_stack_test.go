@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -552,5 +553,58 @@ func TestSyncStackAddStandsUpAnImportedTreeOnASecondFeature(t *testing.T) {
 	rows := devRows(f, devFeature)
 	if len(rows.workflows) != 1 || len(rows.apps) != 1 || rows.tables["orders_clean"] == nil {
 		t.Fatalf("the dev feature holds tables %v, %d workflows, %d apps", keysOf(rows.tables), len(rows.workflows), len(rows.apps))
+	}
+}
+
+// A fresh stack's apply names each row it created on that row's unit, so a
+// change list can open what its deploy made; its dry run names none.
+func TestAFreshStackApplyNamesEachRowItCreated(t *testing.T) {
+	f, dir, _ := freshStackFixture(t)
+
+	preview, err := applyStack(t, dir, "dev", "--allow-create", "--dry-run")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, describeApply(preview))
+	}
+	for _, line := range preview.Folders {
+		for _, u := range line.Units {
+			if u.Action == string(applyActionCreate) && u.ID != "" {
+				t.Fatalf("the dry run named %s for the create %s %q", u.ID, line.Path, u.Path)
+			}
+		}
+	}
+
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err != nil || report.Verdict != verdictApplied {
+		t.Fatalf("apply: %v\n%s", err, describeApply(report))
+	}
+	rows := devRows(f, devFeature)
+	if len(rows.workflows) != 1 || len(rows.apps) != 1 || rows.tables["orders_clean"] == nil || rows.tables["aov"] == nil {
+		t.Fatalf("the dev feature holds tables %v, %d workflows, %d apps", keysOf(rows.tables), len(rows.workflows), len(rows.apps))
+	}
+	want := map[string]bool{rows.tables["orders_clean"].ID: true, rows.tables["aov"].ID: true, rows.workflows[0].ID: true, rows.apps[0].ID: true}
+	for _, a := range rows.automations {
+		want[a.ID] = true
+	}
+	got := map[string]bool{}
+	for _, line := range report.Folders {
+		for _, u := range line.Units {
+			if u.Action != string(applyActionCreate) || u.Kind != "" {
+				continue
+			}
+			if u.Outcome != unitOutcomeApplied || u.ID == "" {
+				t.Errorf("%s %q: outcome %q, id %q, want applied with the new row's id", line.Path, u.Path, u.Outcome, u.ID)
+			}
+			got[u.ID] = true
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("create units name %v, want the rows the run made %v\n%s", keysOf(got), keysOf(want), describeApply(report))
+	}
+	for path, id := range map[string]string{"workflows/sales-report": rows.workflows[0].ID, "apps/sales-dashboard": rows.apps[0].ID} {
+		for _, line := range report.Folders {
+			if line.Path == path && (len(line.Units) == 0 || line.Units[0].ID != id) {
+				t.Errorf("%s: units %+v, want its folder unit to name %s", path, line.Units, id)
+			}
+		}
 	}
 }

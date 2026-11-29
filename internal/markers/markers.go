@@ -119,9 +119,10 @@ const (
 	// 'write') }}`, `tools.saveFile(…, folder='/exports')`). Marker-less, and
 	// unlike every other kind it names a PATH rather than a row, so it is only
 	// ever declared as a write-capable data source ("write": true) whose per-stack
-	// bind is that path: a folder is owned by no feature, every deployment in the
-	// organization shares it, and the write gate admits a write into it only for
-	// a stack that binds it on purpose. Nothing resolves through it — the code
+	// bind is that path: before the organization's files are in Folders a folder
+	// is owned by no feature and every deployment in the organization shares it
+	// (once they are, the path starts with its Folder), and the write gate admits
+	// a write into it only for a stack that binds it on purpose. Nothing resolves through it — the code
 	// keeps the path it was written with.
 	KindFolder = "folder"
 )

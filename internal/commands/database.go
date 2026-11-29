@@ -65,8 +65,9 @@ Creating, listing and deleting databases stay on plain HTTP:
   ronja api /api/v2/database/query
   ronja api -X POST /api/v2/database/<id>/user -d '{"access":"write","featureID":"<feature-id>"}'
 
-That last one is not optional: a new database has no connection roles, and
-` + "`db sql`" + ` runs as the write role, so mint one before your first statement.`,
+A new database has no connection roles, so mint one before your first
+statement: ` + "`db sql`" + ` runs as the write role, or as the write or custom login
+--secret names.`,
 	}
 	db.AddCommand(newDatabaseSQLCmd(), newDatabaseMigrateCmd(),
 		newDatabaseEnvCmd(), newDatabaseConnectCmd(), newRetiredDatabasePromoteCmd())

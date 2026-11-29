@@ -7,8 +7,8 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
-// The SETTINGS a data app's push patches onto the row — the description and
-// server-side data only — split out of dataapp_push.go as
+// The SETTINGS a data app's push patches onto the row — the description,
+// server-side data only and the Folder list — split out of dataapp_push.go as
 // workflow_push_metadata.go is out of workflow_push.go: the patch, how a card
 // names it, the drift guard's view of it, and that view less what a change
 // list already declared.
@@ -25,6 +25,10 @@ func appSettingsPatch(m *wfdir.Manifest, row *api.DataApp) api.DataAppPatch {
 		on := *m.ServerDataOnly
 		patch.ServerDataOnly = &on
 	}
+	if m.AllowedFolders != nil && !sameFolderList(*m.AllowedFolders, row.AllowedFolders) {
+		folders := folderListToWire(*m.AllowedFolders)
+		patch.AllowedFolders = &folders
+	}
 	return patch
 }
 
@@ -37,6 +41,13 @@ func appSettingsChanges(patch api.DataAppPatch, row *api.DataApp) []string {
 	}
 	if patch.ServerDataOnly != nil {
 		out = append(out, fmt.Sprintf("server-side data only: %s → %s", onOff(row.ServerDataOnly), onOff(*patch.ServerDataOnly)))
+	}
+	if patch.AllowedFolders != nil {
+		declared := make([]folderEntry, len(*patch.AllowedFolders))
+		for i, e := range *patch.AllowedFolders {
+			declared[i] = folderEntry{Folder: e.Folder, Role: e.Role}
+		}
+		out = append(out, describeFolderListChange(declared, row.AllowedFolders))
 	}
 	return out
 }
@@ -54,6 +65,9 @@ func appSettingsDriftOf(baseline *wfdir.InstanceState, row *api.DataApp, patch a
 	if patch.ServerDataOnly != nil && baseline.ServerDataOnly != nil && row.ServerDataOnly != *baseline.ServerDataOnly {
 		out = append(out, metadataDrift{Field: "server-side data only", Baseline: onOff(*baseline.ServerDataOnly), Remote: onOff(row.ServerDataOnly)})
 	}
+	if patch.AllowedFolders != nil && baseline.AllowedFolders != nil && !sameFolderIDs(*baseline.AllowedFolders, row.AllowedFolders) {
+		out = append(out, metadataDrift{Field: "Folders", Baseline: describeFolderList(*baseline.AllowedFolders), Remote: describeFolderList(row.AllowedFolders)})
+	}
 	return out
 }
 
@@ -69,6 +83,9 @@ func withoutProposedAppSettings(patch api.DataAppPatch, row *api.DataApp, m *wfd
 	}
 	if m.ServerDataOnly != nil && held.ServerDataOnly == nil {
 		patch.ServerDataOnly = nil
+	}
+	if m.AllowedFolders != nil && held.AllowedFolders == nil {
+		patch.AllowedFolders = nil
 	}
 	return patch
 }

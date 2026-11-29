@@ -38,6 +38,9 @@ type CreateDataAppInput struct {
 	ServerDataOnly bool   `json:"serverDataOnly,omitempty"`
 
 	DataAppAccess
+	// AllowedFolders lists the new app's Folders, capped at the person
+	// creating it.
+	AllowedFolders []FolderListEntry `json:"allowedFolders,omitempty"`
 	// Managed is the repository address this create claims, in the create's own
 	// transaction (backend resource/rmanaged). Nil — no key — for a folder that
 	// has no folder id, which is every create a legacy folder makes.
@@ -68,6 +71,9 @@ type DataAppPatch struct {
 	AllowedCodexIDs    *[]string `json:"allowedCodexIDs,omitempty"`
 	AllowedMetricIDs   *[]string `json:"allowedMetricIDs,omitempty"`
 	Capabilities       *[]string `json:"capabilities,omitempty"`
+	// AllowedFolders replaces the Folder list; nil keeps it, which is what an
+	// older CLI, which has no such field, always sends.
+	AllowedFolders *[]FolderListEntry `json:"allowedFolders,omitempty"`
 }
 
 // Empty reports a patch that would change nothing, so the caller can skip the
@@ -76,7 +82,8 @@ func (p DataAppPatch) Empty() bool {
 	return p.Name == nil && p.Description == nil && p.ServerDataOnly == nil &&
 		p.AllowedTableIDs == nil && p.AllowedSecretIDs == nil &&
 		p.AllowedAgentIDs == nil && p.AllowedWorkflowIDs == nil &&
-		p.AllowedCodexIDs == nil && p.AllowedMetricIDs == nil && p.Capabilities == nil
+		p.AllowedCodexIDs == nil && p.AllowedMetricIDs == nil && p.Capabilities == nil &&
+		p.AllowedFolders == nil
 }
 
 // SetAccess fills in every allowlist field from a declared set.

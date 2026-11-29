@@ -71,7 +71,8 @@ answer is tried again for 5 minutes; Ctrl-C stops the wait and leaves the list
 as it is.
 
 --json writes {id, status, reason, result, expiresAt, decidedAt, finishedAt, next},
-where result is the deploy's own report; keys with no value are left out.`,
+where result is the deploy's own report and decidedAt is set by an approve or
+by a person's reject in Ronja; keys with no value are left out.`,
 		Args: changeListID("wait", 0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if timeout < 0 {
