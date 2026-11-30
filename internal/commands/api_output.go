@@ -66,6 +66,9 @@ func (r apiRequest) send(ctx context.Context) (*api.RawResponse, error) {
 	for attempt := 0; ; attempt++ {
 		resp, err := r.client.DoRaw(ctx, r.method, r.path, r.header, r.body, r.timeout)
 		if err != nil {
+			if grew := (*fileGrewError)(nil); errors.As(err, &grew) {
+				return nil, grew
+			}
 			if timeoutErr := explainUploadTimeout(err, r.body, r.timeout); timeoutErr != nil {
 				return nil, timeoutErr
 			}
@@ -132,8 +135,8 @@ func explainUploadTimeout(err error, body api.BodySource, timeout time.Duration)
 
 // explainBodySizeChange names the file when a streamed body ran short of its
 // measured length: a file that shrank between stat and send fails in net/http
-// with "ContentLength=N with Body length M". A file that grew does not fail
-// here; checkFilesUnchanged catches it.
+// with "ContentLength=N with Body length M". Growth never reaches net/http as
+// extra bytes; see sizedFile.
 func explainBodySizeChange(err error, body api.BodySource) error {
 	src, ok := body.(pathBody)
 	// ⚠️ Matched on net/http's error text, which has no sentinel; if the wording
@@ -162,10 +165,10 @@ func explainBodySizeChange(err error, body api.BodySource) error {
 
 // checkFilesUnchanged re-stats every file a streamed body was built from and
 // reports one whose size or modification time changed since it was measured.
-// ⚠️ A file that grew is not caught by net/http: it sends exactly Content-Length
-// bytes, the server stores that prefix as a complete upload, and the transport's
-// late error usually loses the race with the response; `ronja api` calls this
-// after emitting the response.
+// ⚠️ It is the only detector for a file that grew after its last bytes went out
+// (a complete request the instance may have stored as a prefix) and for a
+// same-size rewrite; `ronja api` calls it after emitting the response. See
+// sizedFile.
 func checkFilesUnchanged(body api.BodySource) error {
 	src, ok := body.(pathBody)
 	if !ok {

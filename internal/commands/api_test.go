@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,7 +373,7 @@ func TestAPISaysWhenAFileChangedSizeWhileItWasSent(t *testing.T) {
 		method:  http.MethodPost,
 		path:    "/api/v2/feature",
 		header:  http.Header{},
-		body:    shrinkingBody{path: "growing.json", claimed: 4096, actual: 40},
+		body:    shrinkingBody{path: "shrinking.json", claimed: 4096, actual: 40},
 		timeout: 10 * time.Second,
 	}
 
@@ -379,7 +381,7 @@ func TestAPISaysWhenAFileChangedSizeWhileItWasSent(t *testing.T) {
 	if err == nil {
 		t.Fatal("a short body was sent as if it were whole")
 	}
-	if !strings.Contains(err.Error(), "growing.json changed size while it was being sent") {
+	if !strings.Contains(err.Error(), "shrinking.json changed size while it was being sent") {
 		t.Errorf("error does not name the file or the cause: %v", err)
 	}
 }
@@ -446,14 +448,14 @@ func TestAPISaysWhenARealFileShrankWhileItWasSent(t *testing.T) {
 	}
 }
 
-// A file that GREW is the direction net/http does not catch: it writes exactly
-// Content-Length bytes off a LimitReader, so the request is complete and valid
-// on the wire and the server answers 200 on a PREFIX of the file. Only the
-// re-stat after the response sees it.
+// A file that GREW after its last bytes went out made a complete, valid request,
+// and the server answers 200 on a PREFIX of the file. Only the re-stat after the
+// response sees it.
 //
-// The handler drains the whole declared body BEFORE appending, so nothing here
-// races the transport: by the time the file grows, the request is already
-// finished and the only thing left that can notice is the re-stat.
+// The handler drains the whole declared body BEFORE appending, so sizedFile's
+// probe has already passed, and its cut at the measured size keeps net/http's
+// own read past Content-Length from seeing the growth: nothing here races the
+// transport, and the re-stat is the only thing left that can notice.
 func TestAPISaysWhenARealFileGrewWhileItWasSent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "growing.json")
@@ -516,6 +518,8 @@ func TestAPISaysWhenARealFileGrewWhileItWasSent(t *testing.T) {
 // and the truncation message. The trap this guards is that emit's error is
 // errAlreadyReported, which suppresses printing — joining it would have taken
 // the truncation message down with it.
+//
+// Cannot race the transport: see TestAPISaysWhenARealFileGrewWhileItWasSent.
 func TestAPIReportsATruncatedUploadUnderAnHTTPError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "growing.json")
@@ -554,6 +558,277 @@ func TestAPIReportsATruncatedUploadUnderAnHTTPError(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "malformed json") {
 		t.Errorf("the server's error body was swallowed: %q", stdout)
+	}
+}
+
+// A file that grows just AFTER its last bytes went out is a complete request
+// the instance may answer, and that answer must reach the caller, followed by
+// the "may have accepted" warning. gatedBody holds the read Go's HTTP/1.1
+// client makes past Content-Length until the server has appended, and the
+// server answers only once that read happened: the growth lands at the last
+// moment the transport could still see it.
+func TestAPIPrintsTheAnswerWhenAFileGrowsAfterItsLastBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "growing.json")
+	const sent = 1024
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", sent)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := gatedBody{
+		fileBody:  fileBody{path: path, size: fi.Size(), modTime: fi.ModTime()},
+		appended:  make(chan struct{}),
+		extraRead: make(chan struct{}),
+		timedOut:  new(atomic.Bool),
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		appendTo(t, path, 2048)
+		close(body.appended)
+		select {
+		case <-body.extraRead:
+		case <-time.After(5 * time.Second):
+			t.Error("the client never read past the declared length, so this test proves nothing")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+
+	request := apiRequest{
+		client:  api.New(server.URL, "tok"),
+		method:  http.MethodPost,
+		path:    "/api/v2/feature",
+		header:  http.Header{},
+		body:    body,
+		timeout: 10 * time.Second,
+	}
+	resp, err := request.send(context.Background())
+	if body.timedOut.Load() {
+		t.Error("the read past the declared length gave up waiting for the append, so the growth did not land at the last moment")
+	}
+	if err != nil {
+		t.Fatalf("the instance's answer was lost to a file that grew after its last bytes went out: %v", err)
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(answer), `{"ok":true}`) {
+		t.Errorf("answer = %q, want the server's", answer)
+	}
+	err = checkFilesUnchanged(body)
+	if err == nil || !strings.Contains(err.Error(), "may have accepted the first 1024 bytes") {
+		t.Errorf("the growth after the answer was not reported: %v", err)
+	}
+}
+
+// gatedBody is a fileBody whose reader blocks the first read past the measured
+// size until appended is closed, and closes extraRead when it gets there.
+// timedOut records a wait that gave up: the reader runs on the transport's
+// goroutine, where t must not be used, so the test asserts on it after send.
+type gatedBody struct {
+	fileBody
+	appended  chan struct{}
+	extraRead chan struct{}
+	timedOut  *atomic.Bool
+}
+
+func (g gatedBody) Open() (io.ReadCloser, error) {
+	rc, err := g.fileBody.Open()
+	if err != nil {
+		return nil, err
+	}
+	return &gatedReader{ReadCloser: rc, left: g.size, g: g}, nil
+}
+
+type gatedReader struct {
+	io.ReadCloser
+	left int64
+	g    gatedBody
+	once sync.Once
+}
+
+func (r *gatedReader) Read(p []byte) (int, error) {
+	if r.left <= 0 {
+		select {
+		case <-r.g.appended:
+		case <-time.After(5 * time.Second):
+			r.g.timedOut.Store(true)
+		}
+		r.once.Do(func() { close(r.g.extraRead) })
+	}
+	n, err := r.ReadCloser.Read(p)
+	r.left -= int64(n)
+	return n, err
+}
+
+// A file that grew before its last bytes went out must never reach the instance
+// as a complete request, on either protocol: the CLI withholds the last bytes,
+// the instance's read of the body fails partway, and the error names the file.
+func TestAPIStopsBeforeTheLastBytesWhenAFileGrew(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		http2 bool
+	}{{"HTTP/1.1", false}, {"HTTP/2", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const measured = largerThanAnyTransportRead
+			path := filepath.Join(t.TempDir(), "growing.bin")
+			if err := os.WriteFile(path, bytes.Repeat([]byte("x"), measured), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fi, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := fileBody{path: path, size: fi.Size(), modTime: fi.ModTime()}
+			appendTo(t, path, 2048)
+
+			server, reads := bodyReadServer(t, tc.http2)
+			client := api.New(server.URL, "tok")
+			client.HTTP = server.Client()
+			// Once the HTTP/2 client has the server's SETTINGS, it reads the
+			// body in its largest chunks; warming the connection up makes that
+			// the case on every run rather than on some.
+			warm, err := client.HTTP.Post(server.URL, "text/plain", strings.NewReader("warm"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, warm.Body)
+			warm.Body.Close()
+			<-reads
+			request := apiRequest{
+				client:  client,
+				method:  http.MethodPost,
+				path:    "/api/v2/feature",
+				header:  http.Header{},
+				body:    body,
+				timeout: 10 * time.Second,
+			}
+			_, err = request.send(context.Background())
+			if err == nil {
+				t.Fatal("a file that grew went out as a complete request")
+			}
+			sizes := "(" + strconv.Itoa(measured) + " → " + strconv.Itoa(measured+2048) + " bytes)"
+			for _, want := range []string{path, "grew while it was being sent " + sizes, "stopped this attempt before its last bytes"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error does not mention %q: %v", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), server.URL) {
+				t.Errorf("the transport's URL prefix buries the message: %v", err)
+			}
+			assertBodyEndedShort(t, reads, measured)
+		})
+	}
+}
+
+// The same stop for one -F file part: the body is the form, and the error names
+// the part that grew rather than every file in the request.
+func TestAPIFormStopsBeforeTheLastBytesWhenAPartGrew(t *testing.T) {
+	dir := t.TempDir()
+	steady := filepath.Join(dir, "steady.csv")
+	growing := filepath.Join(dir, "growing.csv")
+	if err := os.WriteFile(steady, []byte(strings.Repeat("a", 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(growing, bytes.Repeat([]byte("b"), largerThanAnyTransportRead), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body, contentType, err := buildForm([]string{"one=@" + steady, "two=@" + growing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, growing, 2048)
+
+	server, reads := bodyReadServer(t, false)
+	request := apiRequest{
+		client:  api.New(server.URL, "tok"),
+		method:  http.MethodPost,
+		path:    "/api/v2/file/upload/uploads",
+		header:  http.Header{"Content-Type": {contentType}},
+		body:    body,
+		timeout: 10 * time.Second,
+	}
+	_, err = request.send(context.Background())
+	if err == nil {
+		t.Fatal("a form whose part grew went out as a complete request")
+	}
+	for _, want := range []string{growing, "stopped this attempt before its last bytes"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), steady) {
+		t.Errorf("error blames a part that did not change: %v", err)
+	}
+	assertBodyEndedShort(t, reads, body.Len())
+}
+
+// largerThanAnyTransportRead is the size of a file the stop tests send. It is
+// larger than the largest single read net/http makes from a body (HTTP/2's
+// frameScratchBufferLen, capped at 512 KiB), so the bytes the CLI withholds show
+// up as a body that ends short rather than an empty one.
+const largerThanAnyTransportRead = 1 << 20
+
+// bodyRead is what one request's handler got from reading the body.
+type bodyRead struct {
+	n   int64
+	err error
+}
+
+// bodyReadServer reads each request body to its end and reports what it got.
+// The channel is how the test sees it: the handler can finish after send has
+// already returned.
+func bodyReadServer(t *testing.T, http2 bool) (*httptest.Server, <-chan bodyRead) {
+	t.Helper()
+	reads := make(chan bodyRead, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		reads <- bodyRead{n: n, err: err}
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	if http2 {
+		server.EnableHTTP2 = true
+		server.StartTLS()
+	} else {
+		server.Start()
+	}
+	t.Cleanup(server.Close)
+	return server, reads
+}
+
+func assertBodyEndedShort(t *testing.T, reads <-chan bodyRead, declared int64) {
+	t.Helper()
+	select {
+	case got := <-reads:
+		if got.err == nil || got.n == 0 || got.n >= declared {
+			t.Errorf("the instance read %d of %d declared bytes, ending with %v; want some bytes, then a failed read", got.n, declared, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the instance never saw the request")
+	}
+}
+
+func appendTo(t *testing.T, path string, n int) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Errorf("appending to the sent file: %v", err)
+		return
+	}
+	_, err = f.Write(bytes.Repeat([]byte("y"), n))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Errorf("appending to the sent file: %v", err)
 	}
 }
 

@@ -1522,16 +1522,24 @@ Two consequences worth knowing:
   there are no bytes to send at all. Refused before the request; the
   non-directory cases name `@-` as the way to send one, a directory is told to
   point at a file inside it.
-- **Stat-then-send is a window**, and the two directions fail differently. A
-  file that **shrank** ends short of the `Content-Length` already written and
-  fails at the transport, which the CLI translates into the file's name. A file
-  that **grew** does not fail there: net/http writes exactly `Content-Length`
-  bytes off a `LimitReader`, so the request is complete and valid on the wire
-  and the instance may store that **prefix** as a finished upload. That one is
-  caught by re-stat'ing every file after the response has been emitted — the
-  server's answer is printed, then the command exits non-zero saying which file
-  grew, from what size to what, and that the first N bytes may have been
-  accepted as the whole thing.
+- **Stat-then-send is a window**, and each way a file can change is caught at
+  a different point:
+  - **Shrank (HTTP/1.1):** the read ends short of the `Content-Length` already
+    written, the transport fails the request, and the CLI names the file. Over
+    HTTP/2 the short body goes out, the instance's read fails, the answer is
+    printed, and the re-measure then names the file.
+  - **Grew before its last bytes went out:** every file is cut at its measured
+    size, and just before handing over the last bytes the CLI checks whether
+    there is more. When there is, it withholds them and stops the attempt, so
+    the instance never receives a complete request (HTTP/1.1 and HTTP/2). The
+    error names the file and, when it can, both sizes; send it again once the
+    file is complete.
+  - **Grew after its last bytes went out, or rewritten at the same size:** the
+    request was complete, so the instance may have stored it. Every file is
+    re-measured after the response has been emitted: the answer is printed,
+    then the command exits non-zero saying the instance may have accepted the
+    first N bytes as the whole upload, or that what arrived is part of the old
+    file and part of the new one.
 
 Two refusals, both guarding a failure that is otherwise **silent**:
 

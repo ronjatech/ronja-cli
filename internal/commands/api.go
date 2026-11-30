@@ -434,13 +434,8 @@ func requestBody(data string) (api.BodySource, error) {
 //
 // The size is taken once, at build time, and becomes the request's
 // Content-Length; Open re-opens the file for every attempt. Stat-then-send is
-// therefore a window in which the file can change, and the two directions are
-// caught in two different places: a file that SHRANK ends short of the
-// Content-Length already written and fails at the transport (translated by
-// explainBodySizeChange), while a file that GREW produces a complete, valid
-// request carrying a PREFIX of it — the instance may store those bytes as a
-// finished upload — and is caught by the re-stat in checkFilesUnchanged after
-// the response has been emitted.
+// therefore a window in which the file can change: see sizedFile for where
+// each kind of change is caught.
 type fileBody struct {
 	path string
 	size int64
@@ -452,7 +447,13 @@ type fileBody struct {
 
 func (f fileBody) Len() int64 { return f.size }
 
-func (f fileBody) Open() (io.ReadCloser, error) { return os.Open(f.path) }
+func (f fileBody) Open() (io.ReadCloser, error) {
+	file, err := os.Open(f.path)
+	if err != nil {
+		return nil, err
+	}
+	return newSizedFile(file, f.path, f.size), nil
+}
 
 func (f fileBody) paths() []sizedPath {
 	return []sizedPath{{path: f.path, size: f.size, modTime: f.modTime}}
