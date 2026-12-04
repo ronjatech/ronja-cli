@@ -918,8 +918,8 @@ func nothingLiveHolds(ctx context.Context, f *folder, live liveDraftKindRow,
 // the author has absorbed the change, until somebody discards it by hand.
 //
 // `own` is the whole safety argument, and the callers compute it the same way:
-// LiveFirst (the apply path only — a single-folder push is the classic check-out
-// and keeps its draft),
+// LiveFirst for a workflow (a single-folder `wf push` keeps its draft; a data
+// app's push never does),
 // not a create (a created row's draft IS the resource, and discarding it is
 // a delete), not DraftPreexisted (a draft that was already open is the
 // author's or a colleague's work, never this run's to throw away), and the

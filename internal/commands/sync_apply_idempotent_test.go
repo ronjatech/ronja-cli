@@ -217,7 +217,7 @@ func appIdempotenceFixture(t *testing.T) idempotenceFixture {
 	f := newFakeAppInstance(t)
 	f.AddApp(&api.DataApp{ID: "app-1", Lifecycle: api.LifecycleLive},
 		api.DataAppFile{Path: "App.tsx", Content: "live\n"})
-	f.versions["app-1"] = []api.DataApp{{ID: "dav-1"}}
+	f.versions["app-1"] = []api.DataApp{{ID: "dav-1", CreatedBy: fakePrincipal}}
 	f.featureScope["feat-1"] = "private"
 	signInApp(t, f)
 	out, err := runCLI(t, t.TempDir(), "app", "clone", "app-1", "--stack", "prod", "--json")
@@ -257,7 +257,7 @@ func appIdempotenceFixture(t *testing.T) idempotenceFixture {
 			webPublish: func(content string) {
 				f.snapshotHead("app-1")
 				f.files["app-1"] = []api.DataAppFile{{DataAppID: "app-1", Path: "App.tsx", Content: content}}
-				f.versions["app-1"] = append([]api.DataApp{{ID: "dav-web", CommittedAt: webPublishedAt()}}, f.versions["app-1"]...)
+				f.versions["app-1"] = append([]api.DataApp{{ID: "dav-web", CreatedBy: fakePrincipal, CommittedAt: webPublishedAt()}}, f.versions["app-1"]...)
 			},
 			liveMain: liveMain,
 		},

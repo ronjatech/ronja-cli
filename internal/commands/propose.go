@@ -37,13 +37,25 @@ then send it (below). Pass a directory to propose another one
 (` + "`ronja propose apps/`" + `); a folder named like a subcommand (wait,
 describe, send, discard) as ` + "`ronja propose ./send`" + `.
 
-The first propose of a lone folder Ronja keeps no state for, whose ronja.json
+The first propose of a folder Ronja keeps no state for, whose ronja.json
 names its feature here (as ` + "`ronja app init`" + ` and ` + "`ronja app clone`" + ` write it),
 sets the folder up first, once: it adds the folder's stack for that feature
 under the default stack name (main, in the organization's default Space) or
 --stack, then adopts that folder as ` + "`ronja sync adopt`" + ` does, writing a
 folder id into ronja.json and claiming in Ronja the rows the folder already
-deploys. It prints both steps and the files that changed: commit them.
+deploys. It prints what it did and the files that changed: commit them. A
+refusal after that still prints them, and under --json its status is refused:
+propose got no list back. Proposing again is safe, since a list of the same
+parts replaces an unsent one.
+
+Propose a build once, from its root: every new folder under it (its apps,
+workflows, modules) is set up, each in its own ronja.json with nothing sent to
+Ronja but reads, except recording that a folder holds a draft it pushed itself
+and never published, and the whole tree goes on one change list. The report
+names each folder set up: check each belongs to the build. A cloned folder in
+a tree (its ronja.lock.json or binding records a row that was published, or
+it was deployed before) is refused, naming ` + "`ronja propose <folder>`" + `: propose it
+on its own first, since its setup claims those rows in Ronja at once.
 
 A row has one folder. Propose refuses a folder whose app, workflow or module
 another folder holds (claimed_elsewhere), naming that folder. To continue the
@@ -57,6 +69,8 @@ It releases the other folder's claim and claims the row for this one, only
 when this lone folder is based on the live version (cloned with --stack, which
 records it) and the other folder is not in a git repository. The other
 folder's next deploy, or its pending change list, is refused claimed_elsewhere.
+` + "`ronja app push --take-over`" + ` is the other take-over: it replaces a version
+another person published since this folder last synced.
 
 Agents: ship with ` + "`ronja propose`" + `. It is the recommended way for an agent
 to deploy apps, workflows, pipelines and database migrations: the person this
@@ -119,9 +133,11 @@ It refuses, and uploads nothing, when:
 
   - a folder is not adopted and propose cannot set it up: Ronja has to keep
     its state, so a deploy can never create the same resource twice. Each
-    folder is named with the one command that sets it up: in a tree,
-    ` + "`ronja propose`" + ` in that folder on its own; where ronja.json names no
-    feature here, ` + "`ronja sync stack add --feature <id>`" + `.
+    folder is named with what sets it up: for a cloned folder in a tree,
+    ` + "`ronja propose <folder>`" + ` on its own; for one with a stack Ronja does
+    not keep, ` + "`ronja sync adopt --stack <name>`" + `; where ronja.json names
+    no feature here, ` + "`ronja sync stack add --feature <id>`" + `. In a tree
+    nothing is set up until every folder can be.
   - a folder would not apply cleanly: the dry run's own refusal is printed.
     Each workflow, data app and module is planned as the copy the deploy
     runs on, with no .ronja/, so what that deploy would refuse is refused
@@ -151,8 +167,8 @@ push. For a first migration, or to name the database yourself, pass
 
 --database needs exactly one migrations folder holding .sql files under the
 directory proposed, and propose remembers nothing. propose sends every folder
-under the directory it is given, so run it from the folder that holds
-migrations/, not from a repository root holding folders that are not adopted.`,
+under the directory it is given, so run it from the build's root, which holds
+migrations/ and the folders that use it, and they go on one list.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
@@ -177,6 +193,9 @@ migrations/, not from a repository root holding folders that are not adopted.`,
 			}
 			report, err := runPropose(cmd.Context(), dir, database, resolved)
 			if err != nil {
+				if flagJSON && report != nil {
+					_ = emitJSON(report)
+				}
 				return err
 			}
 			describeErr := describeProposed(cmd.Context(), api.New(resolved.URL, resolved.Token), report, describe, description)
@@ -214,7 +233,9 @@ var flagTakeOver bool
 // proposeReport is the --json shape, and what the human report prints.
 type proposeReport struct {
 	// Status is the change list's, or "unchanged" when nothing would change
-	// and nothing was proposed.
+	// and nothing was proposed, or "refused" when propose got no list back
+	// after folders were set up. Proposing again is safe then: a list of the
+	// same parts replaces an unsent one.
 	Status    string     `json:"status"`
 	ID        string     `json:"id,omitempty"`
 	URL       string     `json:"url,omitempty"`
@@ -222,10 +243,10 @@ type proposeReport struct {
 	Stack     string     `json:"stack,omitempty"`
 	Approver  string     `json:"approver,omitempty"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
-	// Setup is what propose did to adopt a lone folder first, nil when it
-	// did nothing.
-	Setup  *proposeSetup `json:"setup,omitempty"`
-	Counts proposeCounts `json:"counts"`
+	// Setup is each folder propose set up first, in the order it set them up,
+	// or the one it took over.
+	Setup  []proposeSetup `json:"setup,omitempty"`
+	Counts proposeCounts  `json:"counts"`
 	// Drafts link each app Ronja stored a draft for: the app as it will look
 	// once the list deploys.
 	Drafts []api.ChangeListDraft `json:"drafts,omitempty"`
@@ -265,7 +286,10 @@ func (c proposeCounts) String() string {
 	return strings.Join(parts, ", ")
 }
 
-const proposeStatusUnchanged = "unchanged"
+const (
+	proposeStatusUnchanged = "unchanged"
+	proposeStatusRefused   = "refused"
+)
 
 // proposePlan is echangelist.Plan as the CLI sends it: Folders is exactly the
 // `folders` of `ronja sync apply --dry-run --allow-create --json`.
@@ -288,7 +312,10 @@ type proposeMigration struct {
 
 // database, when set, is the database for the one migrations folder under
 // dir, bound or not, in place of its binding.
-func runPropose(ctx context.Context, dir, database string, resolved *config.Resolved) (*proposeReport, error) {
+//
+// A refusal after propose set folders up comes with a report of status
+// refused naming them, since their ronja.json changed.
+func runPropose(ctx context.Context, dir, database string, resolved *config.Resolved) (report *proposeReport, err error) {
 	base, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", dir, err)
@@ -303,17 +330,24 @@ func runPropose(ctx context.Context, dir, database string, resolved *config.Reso
 	if err != nil {
 		return nil, err
 	}
-	setup, err := setUpLoneFolder(ctx, base, found, resolved)
+	setups, err := setUpFolders(ctx, base, found, resolved)
+	if len(setups) > 0 {
+		// Said now: a refusal below must not hide that ronja.json changed.
+		if flagJSON {
+			printProposeSetups(os.Stderr, setups)
+		} else {
+			printProposeSetups(os.Stdout, setups)
+		}
+		defer func() {
+			if err != nil {
+				report = &proposeReport{Status: proposeStatusRefused, ServerURL: resolved.URL, Setup: setups}
+			}
+		}()
+	}
 	if err != nil {
 		return nil, err
 	}
-	if setup != nil {
-		// Said now: a refusal below must not hide that ronja.json changed.
-		if flagJSON {
-			printProposeSetup(os.Stderr, setup)
-		} else {
-			printProposeSetup(os.Stdout, setup)
-		}
+	if len(setups) > 0 {
 		if found, err = discoverFolders(base); err != nil {
 			return nil, err
 		}
@@ -339,7 +373,7 @@ func runPropose(ctx context.Context, dir, database string, resolved *config.Reso
 		return nil, fmt.Errorf("nothing to propose under %s: it holds no %s and no migrations folder bound to a database", base, wfdir.ManifestName)
 	}
 
-	report := &proposeReport{ServerURL: resolved.URL, Stack: flagStack, Setup: setup, Counts: countProposed(plan), Notes: notes}
+	report = &proposeReport{ServerURL: resolved.URL, Stack: flagStack, Setup: setups, Counts: countProposed(plan), Notes: notes}
 	if report.Counts.total() == 0 {
 		report.Status = proposeStatusUnchanged
 		return report, nil
@@ -427,20 +461,25 @@ func recordProposals(found []discoveredFolder, plan proposePlan, copied map[stri
 func refuseUnadopted(found []discoveredFolder) error {
 	var lines []string
 	for _, folder := range found {
-		if folder.Manifest == nil {
-			continue
+		if line, ok := unadoptedLine(folder); ok {
+			lines = append(lines, line)
 		}
-		stack, declared := folder.Manifest.Stacks[flagStack]
-		if folder.Manifest.Adopted() && (flagStack == "" || !declared || !stack.Unmanaged) {
-			continue
-		}
-		if len(folder.Manifest.Stacks) == 0 {
-			lines = append(lines, fmt.Sprintf("  %s: run `ronja propose` there, on its own: it adds the folder's stack and adopts it", folder.Rel))
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("  %s: run `ronja sync adopt --stack %s` there", folder.Rel, adoptStackName(folder.Manifest)))
 	}
 	return unadoptedError(lines)
+}
+
+// unadoptedLine names what adopts a folder whose state Ronja does not keep on
+// the stack proposed: one setup cannot fix (an unmanaged stack under --stack),
+// or one it did not reach.
+func unadoptedLine(folder discoveredFolder) (string, bool) {
+	if folder.Manifest == nil {
+		return "", false
+	}
+	stack, declared := folder.Manifest.Stacks[flagStack]
+	if folder.Manifest.Adopted() && (flagStack == "" || !declared || !stack.Unmanaged) {
+		return "", false
+	}
+	return fmt.Sprintf("  %s: run `ronja sync adopt --stack %s` there", folder.Rel, adoptStackName(folder.Manifest)), true
 }
 
 func unadoptedError(lines []string) error {
@@ -514,7 +553,10 @@ func planProposedFolders(ctx context.Context, base string, resolved *config.Reso
 			}
 			for _, u := range f.Units {
 				if u.Action == string(applyActionRefuse) || u.Action == string(applyActionUnanchored) {
-					line += fmt.Sprintf("\n      %s: %s %s", applyUnitLabel(u, f.Kind), u.Action, u.Detail)
+					line += fmt.Sprintf("\n      %s: %s", applyUnitLabel(u, f.Kind), u.Action)
+					if u.Detail != f.Detail {
+						line += " " + u.Detail
+					}
 				}
 			}
 			refused = append(refused, line)

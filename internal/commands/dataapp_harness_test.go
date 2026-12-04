@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -72,6 +73,9 @@ type fakeAppInstance struct {
 	// failMe answers the organization lookup with a status instead of an
 	// identity; 0 is off. See the field of the same name on fakeInstance.
 	failMe int
+	// meUserID is the user the organization lookup answers; empty is
+	// fakePrincipal.
+	meUserID string
 	// noFrontendOrigin models an instance with no configured frontend origin —
 	// every row comes back WITHOUT a `url`. See the field of the same name on
 	// fakeInstance.
@@ -148,6 +152,8 @@ type fakeAppInstance struct {
 	// RECONCILING read is made to fail: the CLI asks what the server holds after
 	// an uncertain write, and a read that fails too leaves the outcome unknown.
 	failGetFile map[string]int
+	// failFileList maps a row id to a status its GET :id/files answers with.
+	failFileList map[string]int
 	// failPutAfterWrite fails a PUT with the given status AFTER the row has been
 	// written, modelling the server's post-commit publish: rdataapp.UpsertFile
 	// commits the file and then recompiles out of transaction, so an S3 or
@@ -169,6 +175,9 @@ type fakeAppInstance struct {
 	// first — the drift anchor `app push` reads. Nil for an app nobody has ever
 	// committed, which is the state the CLI resolves to the app's own id.
 	versions map[string][]api.DataApp
+	// versionsWithoutCaller answers GET :id/versions without createdByCaller,
+	// as a server that predates it does.
+	versionsWithoutCaller bool
 	// versionFiles is each committed version's file set, by version id —
 	// what GET :id/files answers for a version id (snapshotHead).
 	versionFiles map[string][]api.DataAppFile
@@ -178,6 +187,11 @@ type fakeAppInstance struct {
 	// failCommit is the status POST :id/commit answers with; 0 is success. 400
 	// is the shape that matters — the server's needs-review rejection.
 	failCommit int
+	// commitConflict, when set, is the JSON body of a 409 POST :id/commit
+	// answers with instead of committing.
+	commitConflict string
+	// reviewConflict is commitConflict for POST :id/request-review.
+	reviewConflict string
 	// commitProposes makes POST :id/commit SUCCEED while reporting that nothing
 	// went live — the server's answer when a non-admin publishes a brand-new app
 	// into a shared feature, which raises a proposal instead. It is a 200, so a
@@ -409,7 +423,7 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]any{
-			"user":   map[string]any{"id": "usr-1", "email": "dev@example.com"},
+			"user":   map[string]any{"id": cmp.Or(f.meUserID, fakePrincipal), "email": "dev@example.com"},
 			"role":   map[string]any{"name": "user", "privilegeLevel": f.privilegeLevel},
 			"tenant": map[string]any{"id": testTenantID, "name": "Test Org"},
 		})
@@ -523,6 +537,10 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"admin required to commit a shared data-app draft"}`, f.failCommit)
 			return
 		}
+		if f.commitConflict != "" {
+			http.Error(w, f.commitConflict, http.StatusConflict)
+			return
+		}
 		f.committed = append(f.committed, id)
 		if f.commitProposes {
 			// Nothing is committed: the row becomes a proposal in place, so the
@@ -539,6 +557,10 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, nil)
 
 	case rest == "request-review":
+		if f.reviewConflict != "" {
+			http.Error(w, f.reviewConflict, http.StatusConflict)
+			return
+		}
 		f.reviewRequested = append(f.reviewRequested, id)
 		writeJSON(w, nil)
 
@@ -564,9 +586,14 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 		// A LIST route: bare rows, and deliberately NOT through writeRow, since
 		// the real one stamps no `url` on a listing. Newest first, which is the
 		// order the drift anchor is read out of (element 0).
-		rows := f.versions[id]
+		rows := slices.Clone(f.versions[id])
 		if rows == nil {
 			rows = []api.DataApp{}
+		}
+		for i := range rows {
+			if mine := rows[i].CreatedBy == fakePrincipal; !f.versionsWithoutCaller {
+				rows[i].CreatedByCaller = &mine
+			}
 		}
 		writeJSON(w, rows)
 
@@ -857,6 +884,7 @@ func (f *fakeAppInstance) serveCheckout(w http.ResponseWriter, liveID string) {
 		DataAppAccess:   live.DataAppAccess,
 		AllowedFolders:  slices.Clone(live.AllowedFolders),
 		UpdatedAt:       live.UpdatedAt.Add(time.Minute),
+		BaseVersionID:   fakeHead(liveID, len(f.versions[liveID]) > 0, func() string { return f.versions[liveID][0].ID }),
 		// buildDraftFromParent leaves bundle_file_key empty by design.
 		BundleFileKey: " ",
 	}, copied...)
@@ -902,6 +930,10 @@ func (f *fakeAppInstance) serveValidate(w http.ResponseWriter, id string) {
 // a server that no longer exists.
 func (f *fakeAppInstance) serveFileList(w http.ResponseWriter, id string) {
 	f.FileReads = append(f.FileReads, id)
+	if status := f.failFileList[id]; status != 0 {
+		http.Error(w, `{"error":"unavailable"}`, status)
+		return
+	}
 	if _, ok := f.apps[id]; !ok {
 		if files, isVersion := f.versionFiles[id]; isVersion {
 			writeJSON(w, files)
@@ -1144,7 +1176,8 @@ func (f *fakeAppInstance) commitDraft(draftID string) {
 		// resolveAppPushTarget). It files the app's first version.
 		if draft.Lifecycle == api.LifecycleDraft {
 			draft.Lifecycle = api.LifecycleLive
-			f.versions[draft.ID] = append([]api.DataApp{{ID: fmt.Sprintf("dav-commit-%d", len(f.committed))}}, f.versions[draft.ID]...)
+			f.versions[draft.ID] = append([]api.DataApp{{ID: fmt.Sprintf("dav-commit-%d", len(f.committed)),
+				CreatedBy: fakePrincipal, CommittedAt: &draft.UpdatedAt}}, f.versions[draft.ID]...)
 		}
 		return
 	}
@@ -1165,10 +1198,18 @@ func (f *fakeAppInstance) commitDraft(draftID string) {
 		// Every commit files a version, as rdataapp's does — even one changing
 		// nothing, which is the empty version an idempotent apply must never
 		// mint. Newest first, so the head moves to it.
-		f.versions[parent.ID] = append([]api.DataApp{{ID: fmt.Sprintf("dav-commit-%d", len(f.committed))}}, f.versions[parent.ID]...)
+		f.versions[parent.ID] = append([]api.DataApp{versionOf(parent, fmt.Sprintf("dav-commit-%d", len(f.committed)), fakePrincipal, parent.UpdatedAt)},
+			f.versions[parent.ID]...)
 		f.versionFiles[f.versions[parent.ID][0].ID] = slices.Clone(copied)
 	}
 	f.dropDraft(draftID)
+}
+
+// versionOf is the version row a commit of app files: the app's settings, as
+// rdataapp's version rows carry them.
+func versionOf(app *api.DataApp, id, by string, at time.Time) api.DataApp {
+	return api.DataApp{ID: id, CreatedBy: by, CommittedAt: &at, Name: app.Name, Description: app.Description,
+		ServerDataOnly: app.ServerDataOnly, DataAppAccess: app.DataAppAccess, AllowedFolders: app.AllowedFolders}
 }
 
 // snapshotHead files the live app's current files under its head version, when

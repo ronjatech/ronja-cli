@@ -31,8 +31,8 @@ func newSyncStackCmd() *cobra.Command {
 
 Without a name the stack is named after the feature's Space (dev), or main in
 the organization's default Space; ` + "`ronja sync stack add main --feature col-…`" + `
-names it. ` + "`ronja propose`" + ` in a lone folder whose ronja.json names its feature
-adds that folder's stack itself the first time.
+names it. ` + "`ronja propose`" + ` adds the stack itself to each new folder whose
+ronja.json names its feature, the first time.
 
 Each folder gets the stack, with the feature (and, outside the organization's
 default Space, the Space it is in), and the same proposals

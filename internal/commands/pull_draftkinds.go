@@ -283,6 +283,9 @@ type draftKindPull[R, F any] struct {
 	// folder up to date.
 	push     func(ctx context.Context, f *folder) (upToDate bool, err error)
 	baseline func(live *R, files []F) *wfdir.InstanceState
+	// seen, when set, records the head read before the files as the
+	// baseline's last-seen version.
+	seen bool
 }
 
 func pullDraftKind[R, F any](ctx context.Context, f *folder, k draftKindPull[R, F]) (*pullPlan, error) {
@@ -293,6 +296,13 @@ func pullDraftKind[R, F any](ctx context.Context, f *folder, k draftKindPull[R, 
 	row := k.row(live)
 	if row.Lifecycle != api.LifecycleLive {
 		return nil, pullNotLive(f, k.id, row.Lifecycle)
+	}
+	// Before the files: a publish in between then reads as unseen.
+	seen := ""
+	if k.seen {
+		if seen, err = k.head(ctx, row.ID); err != nil {
+			return nil, fmt.Errorf("read the current version of %s: %w", row.ID, err)
+		}
 	}
 	files, err := k.list(ctx, row.ID)
 	if err != nil {
@@ -368,7 +378,9 @@ func pullDraftKind[R, F any](ctx context.Context, f *folder, k draftKindPull[R, 
 			// is the author's: left exactly as it is.
 			return nil
 		}
-		f.State.Set(f.Baseline(), k.baseline(live, files))
+		baseline := k.baseline(live, files)
+		baseline.SeenVersionID = seen
+		f.State.Set(f.Baseline(), baseline)
 		return wfdir.SaveState(f.Root, f.State)
 	}
 	return plan, nil
@@ -528,6 +540,7 @@ func pullDataApp(ctx context.Context, client *api.Client, f *folder) (*pullPlan,
 		baseline: func(live *api.DataApp, files []api.DataAppFile) *wfdir.InstanceState {
 			return baselineFromApp(f.Codec, live, files)
 		},
+		seen: true,
 	})
 }
 

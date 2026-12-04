@@ -1,4 +1,5 @@
-# GoReleaser config for the `ronja` CLI.
+# GoReleaser config for the `ronja` CLI, and the `ronja-outpost` program
+# released beside it.
 #
 # It RUNS here, in the monorepo, but PUBLISHES to the public mirror
 # github.com/ronjatech/ronja-cli — the release target below is pinned
@@ -21,9 +22,8 @@ project_name: ronja
 before:
   hooks:
     - go mod download
-    # The mirror is a snapshot, so this is the last gate before a binary is
-    # published under a version number. Cheap: three dependencies, no backend.
-    - go test ./...
+    # The tests run in cli_release.yml's "Test the CLI" step, not here: the
+    # publish step holds the release signing key.
 
 builds:
   - id: ronja
@@ -58,8 +58,39 @@ builds:
       # where dropping the v is the convention.
       - -s -w -X github.com/ronjatech/ronja-cli/internal/commands.Version={{ .Tag }}
 
+  # The outpost program a company's IT installs as a service, on Windows and
+  # Linux amd64 only. The server hands its files out from its own host
+  # (backend/lib/clirelease/outpost.go names them, so change both together),
+  # and the Windows installer is built from this same tag on a Windows runner
+  # (cli_release.yml, job `msi`).
+  #
+  # Built only in a release that carries the outpost, as cli_release.yml
+  # decides (scripts/outpost-release-version.sh) and says in
+  # OUTPOST_IN_RELEASE; it then passes --skip=nfpm, since nfpms take no skip
+  # and fail with no binary to package. The archive below takes no binary
+  # and writes nothing.
+  - id: ronja-outpost
+    skip: '{{ ne .Env.OUTPOST_IN_RELEASE "true" }}'
+    main: ./cmd/ronja-outpost
+    binary: ronja-outpost
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - windows
+    goarch:
+      - amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/ronjatech/ronja-cli/internal/outpost.Version={{ .Tag }}
+
 archives:
   - id: ronja
+    # Without `ids` an archive takes every build, and the ronja archives
+    # would carry ronja-outpost too.
+    ids:
+      - ronja
     formats:
       - tar.gz
     # Windows gets a zip: Explorer and PowerShell's Expand-Archive open it on
@@ -75,9 +106,59 @@ archives:
       - README.md
       - LICENSE
       - NOTICE
+  # The bare program, not an archive: install.sh and `ronja-outpost update`
+  # fetch it through the server and check it by its line in checksums.txt.
+  - id: ronja-outpost
+    ids:
+      - ronja-outpost
+    formats:
+      - binary
+    name_template: "ronja-outpost_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
+# The program alone, for Linux IT that installs packages; `sudo ronja-outpost
+# install --code …` then sets up the service user and the unit, as the install
+# script does.
+nfpms:
+  - id: ronja-outpost
+    ids:
+      - ronja-outpost
+    package_name: ronja-outpost
+    file_name_template: "ronja-outpost_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    vendor: Ronja Technologies AB
+    maintainer: Ronja Technologies AB <support@ronja.tech>
+    homepage: https://ronja.tech/
+    description: Links a machine in your network to Ronja as an outpost, run as a systemd service.
+    license: Apache-2.0
+    scripts:
+      preremove: packaging/preremove.sh
+
+# outpost-release.txt names the release that carries the outpost
+# (OUTPOST_RELEASE_FILE, written by cli_release.yml). It is listed in
+# checksums.txt, so the signature covers it, and published with the release:
+# the server offers the outpost of the release it names
+# (backend/lib/clirelease/outpost.go).
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: "{{ .Env.OUTPOST_RELEASE_FILE }}"
+      name_template: outpost-release.txt
+
+# An outpost takes a release only when checksums.txt carries a detached
+# signature by Ronja's release key (internal/outpost/release.go), so the
+# signature is published with the release, not attached after it. The key is
+# in AWS KMS: sign-release.sh signs with the one OUTPOST_RELEASE_KMS_KEY names,
+# using the AWS credentials in the release step's environment, and fails the
+# release without them or when the signature does not verify.
+signs:
+  - id: outpost-release
+    artifacts: checksum
+    cmd: bash
+    args: ["packaging/sign-release.sh", "${artifact}"]
+    signature: "${artifact}.sig"
 
 # A CASK, not a formula. GoReleaser's `brews:` (formula) key is fully
 # deprecated as of v2.16 — a Homebrew formula is meant to BUILD from source,
@@ -91,6 +172,8 @@ checksum:
 # no exclusion here.
 homebrew_casks:
   - name: ronja
+    ids:
+      - ronja
     binaries:
       - ronja
     # Never point the tap at a prerelease. The tap has exactly ONE cask file,
@@ -164,6 +247,9 @@ release:
   github:
     owner: ronjatech
     name: ronja-cli
+  extra_files:
+    - glob: "{{ .Env.OUTPOST_RELEASE_FILE }}"
+      name_template: outpost-release.txt
   # Mark `-rc`/`-beta` builds as prereleases on GitHub. The default is false,
   # which would show a release candidate as the repo's "Latest release" — the
   # thing anyone landing on the releases page downloads by hand.

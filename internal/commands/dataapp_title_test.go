@@ -26,7 +26,7 @@ func cloneTitledApp(t *testing.T, f *fakeAppInstance) string {
 	t.Helper()
 	f.AddApp(&api.DataApp{ID: "app-1", Lifecycle: api.LifecycleLive},
 		api.DataAppFile{Path: "App.tsx", Content: "live\n"})
-	f.versions["app-1"] = []api.DataApp{{ID: "dav-1"}}
+	f.versions["app-1"] = []api.DataApp{{ID: "dav-1", CreatedBy: fakePrincipal}}
 	signInApp(t, f)
 	out, err := runCLI(t, t.TempDir(), "app", "clone", "app-1", "--stack", "dev", "--json")
 	if err != nil {
@@ -144,7 +144,7 @@ func TestAppPushRefusesAnUnrecordedWebRenameOnEveryPush(t *testing.T) {
 	// What a web rename of a live app IS on the server: an auto-forked draft,
 	// committed — a new version on top.
 	f.apps["app-1"].Name = "Renamed in the web app"
-	f.versions["app-1"] = append([]api.DataApp{{ID: "dav-2"}}, f.versions["app-1"]...)
+	f.versions["app-1"] = append([]api.DataApp{{ID: "dav-2", CreatedBy: fakePrincipal}}, f.versions["app-1"]...)
 	freshCheckout(t, root)
 
 	for push := 1; push <= 2; push++ {
@@ -180,7 +180,7 @@ func TestAppPushOnALaptopRefusesAnUnrecordedWebRenameOnEveryPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.apps["app-1"].Name = "Renamed in the web app"
-	f.versions["app-1"] = append([]api.DataApp{{ID: "dav-2"}}, f.versions["app-1"]...)
+	f.versions["app-1"] = append([]api.DataApp{{ID: "dav-2", CreatedBy: fakePrincipal}}, f.versions["app-1"]...)
 	writeLocal(t, root, "App.tsx", "mine\n")
 	for push := 1; push <= 2; push++ {
 		_, err := runCLI(t, root, "app", "push", "--no-validate")

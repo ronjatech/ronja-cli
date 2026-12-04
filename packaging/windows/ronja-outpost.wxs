@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer for ronja-outpost (WiX 5). It puts the program in
+  Program Files and runs `ronja-outpost install`, which links the machine,
+  seals the keys and registers the service; uninstalling runs
+  `ronja-outpost uninstall`. Built by cli_release.yml (job msi) and tested by
+  cli_test.yml (job outpost-windows):
+
+    wix build -arch x64 -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext
+      -d Version=1.2.3 -d ExePath=ronja-outpost.exe -o ronja-outpost.msi ronja-outpost.wxs
+
+  Silent: msiexec /i ronja-outpost.msi /qn CODE=… (ALLOW="10.20.0.0/24:1433,445 …" [DNS=…] | ALLOWALL=1) [URL=…] [NOSELFUPDATE=1]
+  Without CODE, ALLOW or ALLOWALL (an upgrade, a repair) it keeps the link,
+  key and list and starts the service again. NOSELFUPDATE=1 turns self-update
+  off as install's no-self-update flag does and NOSELFUPDATE=0 turns it on
+  again, alone or with the others; without it install keeps what the last
+  install chose.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Ronja Outpost" Manufacturer="Ronja Technologies AB" Version="$(Version)"
+           UpgradeCode="6F0B9C2E-3D1A-4E57-9B8C-2A7D5E1F4C30" Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer Ronja Outpost is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="CODE" Secure="yes" Hidden="yes" />
+    <Property Id="ALLOW" Secure="yes" />
+    <Property Id="ALLOWALL" Secure="yes" />
+    <Property Id="DNS" Secure="yes" />
+    <Property Id="NOSELFUPDATE" Secure="yes" />
+    <Property Id="URL" Value="https://cloud.ronja.tech" Secure="yes" />
+    <Property Id="ARPHELPLINK" Value="https://ronja.tech/docs/guides/set-up-an-outpost/" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Ronja Outpost">
+        <Component Id="OutpostExe" Guid="8E2A4C61-7B3F-4D9E-A1C5-0F6B2D8E3A47">
+          <File Id="OutpostExe" Source="$(ExePath)" Name="ronja-outpost.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Ronja Outpost">
+      <ComponentRef Id="OutpostExe" />
+    </Feature>
+
+    <!-- The service holds the program open, so it stops before files change. -->
+    <SetProperty Id="StopOutpost" Value="&quot;[System64Folder]net.exe&quot; stop RonjaOutpost" Before="StopOutpost" Sequence="execute" />
+    <CustomAction Id="StopOutpost" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Return="ignore" Impersonate="no" />
+
+    <!-- Two SetProperty of one property each need an Action name of their own.
+         The command line holds the link code, so neither it nor the action's
+         target reaches a verbose log. -->
+    <Property Id="RunInstall" Hidden="yes" />
+    <!-- SelfUpdateFlag is set long before either command line is built, and
+         stays empty without NOSELFUPDATE. -->
+    <SetProperty Id="SelfUpdateFlag" Action="SetSelfUpdateOff" Sequence="execute" After="InstallInitialize" Condition="NOSELFUPDATE AND NOSELFUPDATE &lt;&gt; &quot;0&quot;"
+                 Value="--no-self-update" />
+    <SetProperty Id="SelfUpdateFlag" Action="SetSelfUpdateOn" Sequence="execute" After="InstallInitialize" Condition="NOSELFUPDATE = &quot;0&quot;"
+                 Value="--no-self-update=false" />
+    <SetProperty Id="RunInstall" Action="SetRunInstallAll" Sequence="execute" Before="RunInstall" Condition="ALLOWALL"
+                 Value="&quot;[#OutpostExe]&quot; install --url &quot;[URL]&quot; --code &quot;[CODE]&quot; --allow-all [SelfUpdateFlag]" />
+    <SetProperty Id="RunInstall" Action="SetRunInstallList" Sequence="execute" Before="RunInstall" Condition="NOT ALLOWALL AND (CODE OR ALLOW)"
+                 Value="&quot;[#OutpostExe]&quot; install --url &quot;[URL]&quot; --code &quot;[CODE]&quot; --allow &quot;[ALLOW]&quot; --dns &quot;[DNS]&quot; [SelfUpdateFlag]" />
+    <!-- NOSELFUPDATE alone: install with no code, URL or list keeps all three. -->
+    <SetProperty Id="RunInstall" Action="SetRunInstallKeep" Sequence="execute" Before="RunInstall" Condition="NOT ALLOWALL AND NOT CODE AND NOT ALLOW"
+                 Value="&quot;[#OutpostExe]&quot; install [SelfUpdateFlag]" />
+    <CustomAction Id="RunInstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Return="check" Impersonate="no" HideTarget="yes" />
+
+    <SetProperty Id="StartOutpost" Value="&quot;[System64Folder]net.exe&quot; start RonjaOutpost" Before="StartOutpost" Sequence="execute" />
+    <CustomAction Id="StartOutpost" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Return="check" Impersonate="no" />
+
+    <SetProperty Id="RunUninstall" Value="&quot;[#OutpostExe]&quot; uninstall" Before="RunUninstall" Sequence="execute" />
+    <CustomAction Id="RunUninstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Return="check" Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopOutpost" Before="RemoveFiles" />
+      <!-- A major upgrade removes the old product first; its uninstall keeps the
+           service and keys (UPGRADINGPRODUCTCODE), and the new product starts them. -->
+      <Custom Action="RunUninstall" After="StopOutpost" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RunInstall" After="InstallFiles" Condition="NOT REMOVE=&quot;ALL&quot; AND (CODE OR ALLOW OR ALLOWALL OR NOSELFUPDATE)" />
+      <Custom Action="StartOutpost" After="RunInstall" Condition="NOT REMOVE=&quot;ALL&quot; AND NOT (CODE OR ALLOW OR ALLOWALL OR NOSELFUPDATE)" />
+    </InstallExecuteSequence>
+
+    <UI Id="OutpostUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="Custom" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CodeDlg" />
+
+      <Publish Dialog="CodeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="NOT Installed" />
+      <Publish Dialog="CodeDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Condition="Installed" />
+      <Publish Dialog="CodeDlg" Control="Next" Property="MISSINGTEXT" Value="Paste the link code an Admin gave you from Ronja's Outposts page." Order="1" Condition="NOT Installed AND NOT CODE" />
+      <Publish Dialog="CodeDlg" Control="Next" Event="SpawnDialog" Value="MissingDlg" Order="2" Condition="NOT Installed AND NOT CODE" />
+      <Publish Dialog="CodeDlg" Control="Next" Event="NewDialog" Value="ReachDlg" Order="3" Condition="Installed OR CODE" />
+
+      <Publish Dialog="ReachDlg" Control="Back" Event="NewDialog" Value="CodeDlg" />
+      <Publish Dialog="ReachDlg" Control="Next" Property="MISSINGTEXT" Value="List what the outpost may reach, or tick Every private address to manage the list in Ronja only." Order="1" Condition="NOT ALLOW AND NOT ALLOWALL" />
+      <Publish Dialog="ReachDlg" Control="Next" Event="SpawnDialog" Value="MissingDlg" Order="2" Condition="NOT ALLOW AND NOT ALLOWALL" />
+      <Publish Dialog="ReachDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="3" Condition="ALLOW OR ALLOWALL" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ReachDlg" Order="1" Condition="NOT Installed OR WixUI_InstallMode = &quot;Change&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT WixUI_InstallMode = &quot;Change&quot;" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Event="NewDialog" Value="CodeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Dialog Id="CodeDlg" Width="370" Height="270" Title="Ronja Outpost">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Link code" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="The one-time code from Ronja's Outposts page." />
+        <Control Id="Intro" Type="Text" X="20" Y="60" Width="330" Height="40" NoPrefix="yes" Text="An Admin made this outpost in Ronja and got a code that works once, within 7 days. Paste it here. When modifying an installed outpost, leave it empty to keep its link and key; a new code links it again." />
+        <Control Id="CodeLabel" Type="Text" X="20" Y="108" Width="330" Height="12" NoPrefix="yes" Text="&amp;Link code:" />
+        <Control Id="CodeEdit" Type="Edit" X="20" Y="122" Width="200" Height="18" Property="CODE" Text="{20}" />
+        <Control Id="Hosts" Type="Text" X="20" Y="152" Width="330" Height="40" NoPrefix="yes" Text="This machine needs outbound HTTPS (port 443) to [URL]. Nothing in your network needs to accept a connection." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="ReachDlg" Width="370" Height="270" Title="Ronja Outpost">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}What the outpost may reach" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="This machine's list. The list in Ronja narrows it further." />
+        <Control Id="AllowAll" Type="CheckBox" X="20" Y="56" Width="330" Height="18" Property="ALLOWALL" CheckBoxValue="1" Text="&amp;Every private address (manage the list only in Ronja)" />
+        <Control Id="AllowLabel" Type="Text" X="20" Y="80" Width="330" Height="22" NoPrefix="yes" Text="&amp;Ranges and ports, separated by spaces, such as 10.20.0.0/24:1433,445 10.20.0.14:161/udp. Leave out the ports for every port." DisableCondition="ALLOWALL" EnableCondition="NOT ALLOWALL" />
+        <Control Id="AllowEdit" Type="Edit" X="20" Y="104" Width="330" Height="40" Multiline="yes" Property="ALLOW" Text="{2000}" DisableCondition="ALLOWALL" EnableCondition="NOT ALLOWALL" />
+        <Control Id="DnsLabel" Type="Text" X="20" Y="152" Width="330" Height="12" NoPrefix="yes" Text="&amp;DNS suffixes the outpost answers names under, such as factory.local:" DisableCondition="ALLOWALL" EnableCondition="NOT ALLOWALL" />
+        <Control Id="DnsEdit" Type="Edit" X="20" Y="166" Width="330" Height="18" Property="DNS" Text="{1000}" DisableCondition="ALLOWALL" EnableCondition="NOT ALLOWALL" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="MissingDlg" Width="260" Height="85" Title="Ronja Outpost" NoMinimize="yes">
+        <Control Id="Text" Type="Text" X="15" Y="15" Width="230" Height="40" NoPrefix="yes" Text="[MISSINGTEXT]" />
+        <Control Id="OK" Type="PushButton" X="102" Y="60" Width="56" Height="17" Default="yes" Cancel="yes" Text="OK">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Package>
+</Wix>

@@ -70,7 +70,7 @@ func TestProposeSetsUpAnInitializedFolderInOneCommand(t *testing.T) {
 	}
 	var report proposeReport
 	decodeJSONInto(t, out, &report)
-	if report.Setup != nil {
+	if len(report.Setup) != 0 {
 		t.Fatalf("the second propose set the folder up again: %+v", report.Setup)
 	}
 }
@@ -98,7 +98,7 @@ func TestProposeSetupPlansWhatALaterProposePlans(t *testing.T) {
 		}
 		var report proposeReport
 		decodeJSONInto(t, out, &report)
-		if (report.Setup != nil) != (run == 1) || len(report.Notes) != 0 {
+		if (len(report.Setup) == 1) != (run == 1) || len(report.Notes) != 0 {
 			t.Fatalf("propose %d: setup %+v, notes %q", run, report.Setup, report.Notes)
 		}
 		p := f.changeLists.proposals[len(f.changeLists.proposals)-1]
@@ -150,8 +150,11 @@ func TestProposeSetsUpAClonedFolderInOneCommand(t *testing.T) {
 			}
 			var report proposeReport
 			decodeJSONInto(t, out, &report)
-			s := report.Setup
-			if s == nil || s.Stack != "main" || s.FeatureID != importFeature || s.Claimed != 1 || s.StackAdded != (tc.clone == nil) {
+			if len(report.Setup) != 1 {
+				t.Fatalf("setup = %+v, want one folder", report.Setup)
+			}
+			s := report.Setup[0]
+			if s.Stack != "main" || s.FeatureID != importFeature || s.Claimed != 1 || s.StackAdded != (tc.clone == nil) {
 				t.Fatalf("setup = %+v", s)
 			}
 			if m := loadAnyManifest(t, dir); m.ID == "" || m.ID != s.FolderID {
@@ -198,34 +201,6 @@ func TestProposeRefusesAFolderWithNoFeatureNamingTheCommand(t *testing.T) {
 		t.Fatalf("ronja.json changed:\n%s", after)
 	}
 	if len(f.writes()) != 0 || len(f.changeLists.proposals) != 0 {
-		t.Fatalf("propose sent %v", f.writes())
-	}
-}
-
-// In a tree, a folder with no stack is not set up: it is refused, naming the
-// propose that sets it up on its own.
-func TestProposeRefusesATreeNamingTheProposeThatSetsUpEachFolder(t *testing.T) {
-	f, repo := setupFixture(t)
-	for _, name := range []string{"one", "two"} {
-		if out, err := runCLI(t, repo, "app", "init", name, "--feature", importFeature); err != nil {
-			t.Fatalf("init: %v\n%s", err, out)
-		}
-	}
-	f.resetRequests()
-
-	out, err := runPropose_(t, repo)
-	if err == nil {
-		t.Fatalf("propose of a tree of folders with no stack succeeded:\n%s", out)
-	}
-	for _, name := range []string{"one", "two"} {
-		if !strings.Contains(err.Error(), name+": run `ronja propose` there, on its own: it adds the folder's stack and adopts it") {
-			t.Fatalf("the refusal does not name the command for %s: %v", name, err)
-		}
-		if m := loadAnyManifest(t, filepath.Join(repo, name)); m.ID != "" || len(m.Stacks) != 0 {
-			t.Fatalf("%s was set up: %+v", name, m)
-		}
-	}
-	if len(f.writes()) != 0 {
 		t.Fatalf("propose sent %v", f.writes())
 	}
 }

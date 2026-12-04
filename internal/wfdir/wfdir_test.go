@@ -1041,3 +1041,22 @@ func TestRuntimeForValidate(t *testing.T) {
 		})
 	}
 }
+
+// A baseline refresh that saw no newer version (a discard's re-read of live
+// above all) must not forget the one the folder last saw: the push's
+// published-by-other check would then read every version as unseen, or, on
+// an older state, by a time a discard moved past someone else's publish.
+func TestStateSetKeepsTheSeenVersion(t *testing.T) {
+	s := &State{}
+	key := InstanceKey{URL: "https://app.ronja.tech", TenantID: "ten-acme"}
+	stateSetKey(s, key, &InstanceState{SourceID: "app-1", SeenVersionID: "dav-1"})
+
+	stateSetKey(s, key, &InstanceState{SourceID: "app-1", BaselineUpdatedAt: "2026-11-30T09:00:00Z"})
+	if got := stateForKey(s, key).SeenVersionID; got != "dav-1" {
+		t.Errorf("seen version after a refresh = %q, want dav-1 kept", got)
+	}
+	stateSetKey(s, key, &InstanceState{SourceID: "app-1", SeenVersionID: "dav-2"})
+	if got := stateForKey(s, key).SeenVersionID; got != "dav-2" {
+		t.Errorf("seen version after an advance = %q, want dav-2", got)
+	}
+}

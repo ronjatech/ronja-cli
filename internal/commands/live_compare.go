@@ -167,12 +167,13 @@ func compareAppLive(ctx context.Context, f *folder, client *api.Client, local ma
 	// The push's title leg is asked of the draft it writes to; a checkout of
 	// live has no id yet, and is never live's.
 	targetID := ""
-	var files []api.DataAppFile
+	var files, liveRaw []api.DataAppFile
 	switch {
 	case c.live:
 		if files, err = client.ListDataAppFiles(ctx, row.ID); err != nil {
 			return liveCompared{}, err
 		}
+		liveRaw = files
 		c.settings = appSettingsChanges(appSettingsPatch(f.Manifest, row), row)
 		if c.held = appRowHoldsFolder(f, row, appContentByPath(f.Codec, files), local); c.held || !ask.guard {
 			return c, nil
@@ -198,13 +199,22 @@ func compareAppLive(ctx context.Context, f *folder, client *api.Client, local ma
 		}
 	}
 	head, vouches := headAgreement{}, false
+	c.checked = true
 	if ask.asPush {
-		if head, err = askHeadAgreement(ctx, dataAppHeadReader(client), f, row.ID, anchored); err != nil {
+		history := newAppHistory(ctx, client, row.ID, f.Codec)
+		if head, err = askHeadAgreement(ctx, history.head, f, row.ID, anchored); err != nil {
 			return liveCompared{}, fmt.Errorf("could not read the version history of %s: %w", row.ID, err)
 		}
 		vouches = appTitleHeadVouches(row, targetID, head)
+		// The push asks it first, against the live app's files.
+		if c.live {
+			guard := &publishGuard{history: history}
+			liveFiles := func() (map[string]string, error) { return appContentByPath(f.Codec, liveRaw), nil }
+			if c.refusal = guard.check(f, row, liveFiles, local, draftOf(c.draft, target), driftAsk{apply: true}); c.refusal != nil {
+				return c, nil
+			}
+		}
 	}
-	c.checked = true
 	_, c.refusal = checkAppDrift(f, target, appContentByPath(f.Codec, files), hashAppFiles(f.baselineCodec(), files), local, false, head,
 		driftAsk{draft: c.draft != nil, apply: true})
 	c.refusal = beyondDraftOpen(f, row, c.refusal)
@@ -213,6 +223,15 @@ func compareAppLive(ctx context.Context, f *folder, client *api.Client, local ma
 			titledRow{ID: target.ID, Title: target.Name, Live: target == row && c.live}, vouches)
 	}
 	return c, nil
+}
+
+// draftOf is the caller's open draft a comparison writes to, nil when it
+// writes to live.
+func draftOf(open *openDraft, target *api.DataApp) *api.DataApp {
+	if open == nil {
+		return nil
+	}
+	return target
 }
 
 func compareModuleLive(ctx context.Context, f *folder, client *api.Client, local map[string]string, ask liveAsk) (liveCompared, error) {

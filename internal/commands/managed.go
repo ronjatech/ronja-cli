@@ -409,20 +409,30 @@ func (f *folder) managedSnapshot() map[string]managedEntry {
 
 // managedBackfill lists the rows this folder's lock records that the server
 // has no claim for — what applyManaged claims (the lazy backfill).
-//
-// Only at an address whose FILE is still in the folder. A lock entry for a file
-// that is gone is not a row this folder deploys: most often a stale lock (one
-// committed before a `removed` was applied, restored by a CI checkout after the
-// entry was taken out), and claiming it would write a record on the server for
-// a row the folder then refuses as an orphan anyway. Rename detection reports
-// the gone file; the server is left alone.
 func (f *folder) managedBackfill() []wfdir.ManagedAddress {
 	if f.managed == nil {
 		return nil
 	}
 	var out []wfdir.ManagedAddress
+	for _, a := range f.adoptableRows() {
+		if _, claimed := f.managed.claims[a.Address]; !claimed {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// adoptableRows lists the rows adopting this folder claims: those its lock
+// records at an address whose FILE is still in the folder. A lock entry for a
+// file that is gone is not a row this folder deploys: most often a stale lock
+// (one committed before a `removed` was applied, restored by a CI checkout
+// after the entry was taken out), and claiming it would write a record on the
+// server for a row the folder then refuses as an orphan anyway. Rename
+// detection reports the gone file; the server is left alone.
+func (f *folder) adoptableRows() []wfdir.ManagedAddress {
+	var out []wfdir.ManagedAddress
 	for _, a := range f.Lock.ManagedAddresses(f.Stack, f.Kind) {
-		if _, claimed := f.managed.claims[a.Address]; !claimed && f.addressOnDisk(a.Address) {
+		if f.addressOnDisk(a.Address) {
 			out = append(out, a)
 		}
 	}

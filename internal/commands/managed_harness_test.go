@@ -137,6 +137,10 @@ type fakeManaged struct {
 	// noManagedBy makes every single-row GET answer without `managedBy`, the
 	// way an instance older than the `managedBy` field does.
 	noManagedBy bool
+	// failFolderRereads makes every GET /managed of a folder answer 500 after
+	// the first for that folder id: a server fault after adopt's probe.
+	failFolderRereads bool
+	folderReads       map[string]int
 }
 
 // fakeFolderAnchor is one managed_folders row (rdb.ManagedFolder).
@@ -645,6 +649,15 @@ func (m *fakeManaged) serveList(w http.ResponseWriter, r *http.Request) {
 	if feature == "" {
 		writeCoded(w, http.StatusBadRequest, "", "feature is required", nil)
 		return
+	}
+	if folder != "" && m.failFolderRereads {
+		if m.folderReads == nil {
+			m.folderReads = map[string]int{}
+		}
+		if m.folderReads[folder]++; m.folderReads[folder] > 1 {
+			writeCoded(w, http.StatusInternalServerError, "internal_error", "the database is unavailable", nil)
+			return
+		}
 	}
 	if folder == "" && m.failFeatureList {
 		writeCoded(w, http.StatusInternalServerError, "internal_error", "the database is unavailable", nil)

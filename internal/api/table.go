@@ -59,7 +59,7 @@ const (
 )
 
 // Build verdicts, mirrored from the buildVerdict* consts in
-// backend/api/v2/feature/tableview.go.
+// backend/api/v2/feature/table_build_status.go.
 //
 // This is the field to branch on after a sync, and the reason it exists: a live
 // table whose re-sync FAILS stays `ready` and goes on serving the previous

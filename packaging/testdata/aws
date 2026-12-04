@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# A stand-in for `aws kms sign` in cli_test.yml, first on PATH, so the outpost
+# jobs run sign-release.sh without KMS. It signs the bytes it is handed as
+# they are, as KMS does in RAW mode, with the throwaway key in
+# RELEASESIGN_KEY (releasesign genkey's private half).
+set -euo pipefail
+[[ " $* " == *" --message-type RAW "* && " $* " == *" --signing-algorithm ED25519_SHA_512 "* ]] ||
+  { echo "stub aws: not a RAW Ed25519 kms sign: $*" >&2; exit 2; }
+msg=""
+while (($#)); do
+  case "$1" in
+    --message) msg="${2#fileb://}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+pem="$(mktemp)"
+trap 'rm -f "$pem"' EXIT
+# An Ed25519 PKCS#8 key is this 16-byte header, then the 32-byte seed.
+{
+  echo '-----BEGIN PRIVATE KEY-----'
+  { printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; base64 -d <<<"$RELEASESIGN_KEY"; } | base64
+  echo '-----END PRIVATE KEY-----'
+} >"$pem"
+# CRLF, as aws.exe ends its output on Windows, so sign-release.sh's strip runs.
+openssl pkeyutl -sign -rawin -inkey "$pem" -in "$msg" | base64 | tr -d '\n'
+printf '\r\n'

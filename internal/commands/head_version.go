@@ -202,8 +202,7 @@ func anchorAfterPush(f *folder, h headAgreement, forced bool) error {
 }
 
 // cloneAnchor resolves the version a freshly cloned WORKFLOW folder descends
-// from. A data app has its own — see dataAppCloneAnchor, and the ⚠️ there for
-// why one function cannot serve both.
+// from. A data app has its own: see dataAppCloneAnchor.
 //
 // identityID is the STABLE row (the live workflow), sourceID the row the files
 // were actually read from, and sourceBase that row's own baseVersionID when it
@@ -230,36 +229,25 @@ func cloneAnchor(ctx context.Context, read headReader, identityID, sourceID, sou
 	return read(ctx, identityID)
 }
 
-// dataAppCloneAnchor is cloneAnchor for a data app, and it is a separate
-// function because the two servers mean different things by base_version_id.
+// dataAppCloneAnchor is cloneAnchor for a data app, which differs only for a
+// draft whose base is the app's own id.
 //
-// ⚠️ rworkflow stamps the HEAD VERSION ROW's id (rworkflow.resolveHeadVersionID,
-// falling back to the parent's own id when the workflow has no versions), so a
-// workflow draft's base is directly comparable with what HeadVersionID answers.
-// rdataapp's ordinary checkout stamps optional.Value(parent.ID) — the LIVE APP'S
-// OWN ID — for every draft, versioned or not (rdataapp.buildDraftFromParent).
-// Feeding that to the shared function on a versioned app records "app-1" as the
-// anchor while DataAppHeadVersionID answers "dav-N" forever: a folder that can
-// never push again from a fresh checkout, refused with a message naming an app
-// id where a version id belongs.
-//
-// The one rdataapp path that DOES stamp a real version is RestoreFromVersion,
-// and it is told apart by the value itself: a base equal to the identity id is
-// the parent-id sentinel, anything else is a genuine version snapshot.
+// rdataapp stamps every draft, a restore draft included, with the newest
+// version at checkout, as rworkflow does. A draft an older server opened
+// carries the app's own id even on a versioned app, and that names no version:
+// recording it would refuse every later fresh checkout with an app id where a
+// version id belongs.
 //
 // So, in order:
 //
-//   - Cloned from LIVE: the current head, exactly as for a workflow.
-//   - Cloned from a RESTORE draft: that version, which is what the column means
-//     there and is comparable with the head.
-//   - Cloned from an ordinary draft of an app with NO versions: the app's own
-//     id, which is both what the column says and what the head reader answers.
-//   - Cloned from an ordinary draft of a VERSIONED app: no anchor at all. Which
-//     version those bytes forked from is not recorded anywhere the CLI can read,
-//     and the two wrong answers are both worse than none — the current head
-//     vouches for a publish this folder never saw (see anchorAfterPush's ⚠️),
-//     and the app id can never match. Empty degrades to the pre-anchor refusal,
-//     which is a nuisance rather than a silent overwrite.
+//   - Cloned from LIVE: the current head.
+//   - Cloned from a draft with a version as its base: that version.
+//   - Cloned from a draft based on the app's own id, of an app with NO
+//     versions: the app's own id, which is also what the head reader answers.
+//   - Cloned from such a draft of a VERSIONED app: no anchor at all. Which
+//     version its bytes forked from is not recorded, and both guesses are
+//     worse than none: the current head vouches for a publish this folder
+//     never saw (see anchorAfterPush's ⚠️), and the app id can never match.
 func dataAppCloneAnchor(ctx context.Context, read headReader, identityID, sourceID, sourceBase string) (string, error) {
 	if sourceID == identityID {
 		return read(ctx, identityID)

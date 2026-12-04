@@ -67,10 +67,12 @@ picks another the instance offers. Runtime 1 and 2 are retired: a new workflow
 cannot be created on them, so --runtime 1 and --runtime 2 are refused.
 
 Runtime 3 is DURABLE — every @tools.step result is journaled, and so is every
-SEND (email, event, upload, tools.http call), so a failed run can be resumed
+SEND through Ronja (email, event, upload), so a failed run can be resumed
 (` + "`ronja wf test --resume`" + `) instead of re-run from the top, without
-repeating what already went out — and runs in a container that holds no
-credential for Ronja's table storage: its code reads a table only through
+repeating what already went out. A call that changes something in an outside
+service belongs in its own @tools.step; outside one, a resume sends it again.
+The run's container holds no credential for Ronja's table storage: its code
+reads a table only through
 ` + "`tools.query(\"SELECT ... FROM {{ ref('tbl::...') }}\")`" + `, never by reading a
 parquet file itself.`,
 		Args: cobra.MaximumNArgs(1),

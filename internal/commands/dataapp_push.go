@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -40,6 +41,7 @@ func newDataAppPushCmd() *cobra.Command {
 	var (
 		noValidate bool
 		force      bool
+		takeOver   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "push",
@@ -59,7 +61,15 @@ which is reported as "compiles: yes/no".
 It refuses when the draft changed on the server since your last sync (the web
 builder edits the same draft), listing what moved, and when the app's title was
 renamed somewhere other than this folder's "title" — a rename made in the web
-app is refused, never silently reverted. --force overwrites both.
+app is refused, never silently reverted. --force overwrites your own changes.
+
+A change another person published since your last sync is never undone by
+--force, even when you published a version since: the push names who
+published it, when, and the files and settings it would undo, and
+--take-over replaces it on purpose (it also discards your own draft if that
+was opened before the live version and holds no edits made elsewhere, and
+checks out a fresh one). ` + "`ronja propose --take-over`" + `
+is the other take-over: it releases another folder's claim on a resource.
 --no-validate skips the final compile check.
 
 Publishing is a separate step:
@@ -75,7 +85,11 @@ Publishing is a separate step:
 			if err != nil {
 				return err
 			}
-			result, err := runAppPush(cmd.Context(), f, appPushOptions{Validate: !noValidate, Force: force})
+			result, err := runAppPush(cmd.Context(), f, appPushOptions{Validate: !noValidate, Force: force || takeOver, TakeOver: takeOver})
+			var refused publishedByOtherRefusal
+			if result == nil && flagJSON && errors.As(err, &refused) {
+				result = refused.report(f)
+			}
 			// The report is emitted even on failure: a push that stopped halfway
 			// has already written files, and "which ones" is the first thing
 			// anyone needs to know.
@@ -98,6 +112,8 @@ Publishing is a separate step:
 		"skip the compile check after syncing")
 	cmd.Flags().BoolVar(&force, "force", false,
 		"push even though the draft changed on the server since your last sync")
+	cmd.Flags().BoolVar(&takeOver, "take-over", false,
+		"replace a version another person published since your last sync (--force never does)")
 	return cmd
 }
 
@@ -114,6 +130,9 @@ type appPushOptions struct {
 	LiveFirst bool
 	// Apply is pushOptions.Apply for a data app.
 	Apply bool
+	// TakeOver replaces a version another person published since this folder
+	// last synced. It implies Force.
+	TakeOver bool
 }
 
 // appPushResult is the --json shape and the human renderer's input, so the two
@@ -231,6 +250,12 @@ type appPushResult struct {
 	// ManagedInGit is the app's `managedBy`, when a repository folder other
 	// than this one deploys it (managed_notice.go).
 	ManagedInGit []managedNotice `json:"managedInGit,omitempty"`
+	// Refusal is "published_by_other" when another person published the
+	// version below since this folder last synced, and nothing was pushed.
+	Refusal     string     `json:"refusal,omitempty"`
+	PublishedBy string     `json:"publishedBy,omitempty"`
+	VersionID   string     `json:"versionID,omitempty"`
+	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 }
 
 // compileCheck records a compile check that was ASKED FOR and not answered.
@@ -356,16 +381,32 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		}
 	}
 
-	// The committed anchor, read at most once — see appTarget.AnchoredDraft:
-	// both drift guards below ask it about the same live app.
+	// The version history and the committed anchor, each read at most once —
+	// see appTarget.AnchoredDraft: both drift guards below ask it about the
+	// same live app.
+	var history *appHistory
+	if existing.App != nil {
+		history = newAppHistory(ctx, client, existing.App.ID, f.Codec)
+	}
+	others := &publishGuard{history: history, takeOver: opts.TakeOver}
 	readHead := sync.OnceValue(func() headAgreement {
-		return readHeadAgreement(ctx, dataAppHeadReader(client), f, existing.App.ID, existing.AnchoredDraft())
+		return readHeadAgreement(ctx, history.head, f, existing.App.ID, existing.AnchoredDraft())
 	})
 
 	// 2c. `sync apply` only: does the LIVE app already hold this folder? Then
 	// there is nothing to deploy, and the push ends here having written nothing
 	// — before the checkout that would leave a draft identical to live behind.
 	var liveFiles map[string]string
+	readLiveFiles := func() (map[string]string, error) {
+		if liveFiles == nil {
+			raw, err := client.ListDataAppFiles(ctx, existing.App.ID)
+			if err != nil {
+				return nil, fmt.Errorf("read files of %s: %w", existing.App.ID, err)
+			}
+			liveFiles = appContentByPath(f.Codec, raw)
+		}
+		return liveFiles, nil
+	}
 	if opts.LiveFirst {
 		done, read, raw, err := appPushNothingLiveHolds(ctx, client, f, existing, local, result)
 		if done {
@@ -378,10 +419,46 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		// The drift guard, BEFORE the checkout, when the checkout would only
 		// copy the live app just read — see the same step in runPush.
 		if live := existing.App; opts.Apply && existing.Row() == nil && live != nil && raw != nil && f.State.For(f.Baseline()) != nil && !opts.Force {
+			if err := others.check(f, live, readLiveFiles, local, nil, driftAsk{apply: true}); err != nil {
+				return nil, err
+			}
 			if _, err := checkAppDrift(f, live, read, hashAppFiles(f.baselineCodec(), raw), local, false, readHead(),
 				driftAsk{apply: true}); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	// --take-over over the caller's own draft opened before the live version:
+	// the server refuses to publish it, so a fresh one is checked out instead,
+	// unless it holds edits made outside this folder.
+	if draft := existing.Draft; opts.TakeOver && draft != nil && draft.ParentDataAppID != "" {
+		head, err := history.head(ctx, existing.App.ID)
+		if err != nil {
+			return nil, err
+		}
+		if draft.BaseVersionID != head {
+			edited, err := history.draftEditedElsewhere(ctx, client, f, draft, local)
+			if err != nil {
+				return nil, err
+			}
+			if edited {
+				return nil, refuseTakeOverOverEdits(f, draft)
+			}
+			if err := client.DiscardDataAppDraft(ctx, draft.ID); err != nil {
+				return nil, fmt.Errorf("discard your draft %s, opened before version %s: %w", draft.ID, head, err)
+			}
+			fmt.Fprintf(os.Stderr, "  Note: --take-over — discarded your draft %s, opened before the live version %s, to check out a fresh one.\n", draft.ID, head)
+			existing.Draft = nil
+		}
+	}
+
+	// Another person's publish, decided BEFORE a checkout when the version list
+	// is read anyway (a stack folder) or the live files are, so this refusal
+	// opens no draft.
+	if live := existing.App; existing.Row() == nil && live != nil && (f.Stack != "" || liveFiles != nil) {
+		if err := others.check(f, live, readLiveFiles, local, nil, driftAsk{apply: opts.Apply}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -404,16 +481,34 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	// closing validate re-reads the row.
 	result.URL = target.URL
 	// Every refusal from here to the first write goes through refuseUnwritten:
-	// under LiveFirst, a draft THIS push checked out is discarded rather than
-	// left behind. See discardUnwrittenCheckout.
-	// ownCheckout is asked at the refusal — see the same lines in runPush.
+	// a draft THIS push checked out is discarded rather than left behind, so a
+	// publish after the refusal has nothing to publish. See
+	// discardUnwrittenCheckout. ownCheckout is asked at the refusal — see the
+	// same lines in runPush — and reads the live files only then; unknown says
+	// why it could not tell, and the draft is then kept, out loud.
 	var draftFiles map[string]string
-	ownCheckout := func() bool {
-		return opts.LiveFirst && !result.Created && !result.DraftPreexisted &&
-			appDraftCopiesLive(existing.App, target, liveFiles, draftFiles)
+	ownCheckout := func() (own bool, unknown error) {
+		if result.Created || result.DraftPreexisted || existing.App == nil {
+			return false, nil
+		}
+		if draftFiles == nil {
+			return false, errors.New("its files could not be read")
+		}
+		if liveFiles == nil {
+			files, err := client.ListDataAppFiles(ctx, existing.App.ID)
+			if err != nil {
+				return false, fmt.Errorf("the live files could not be read (%w)", err)
+			}
+			liveFiles = appContentByPath(f.Codec, files)
+		}
+		return appDraftCopiesLive(existing.App, target, liveFiles, draftFiles), nil
 	}
 	refuseUnwritten := func(err error) (*appPushResult, error) {
-		return nil, discardUnwrittenCheckout(ctx, ownCheckout(), target.ID, "app", client.DiscardDataAppDraft, err)
+		own, unknown := ownCheckout()
+		if unknown != nil {
+			return nil, keptCheckout(err, target.ID, unknown)
+		}
+		return nil, discardUnwrittenCheckout(ctx, own, target.ID, "app", client.DiscardDataAppDraft, err)
 	}
 	if existing.App != nil && existing.App.ID != target.ID {
 		result.LiveURL = existing.App.URL
@@ -441,6 +536,17 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		// A push that CREATED the app anchors it in resolveAppPushTarget, in
 		// the same write that records the binding.
 		head = readHead()
+		// Asked of every push that would write, against the live app, whose
+		// files a fresh checkout holds.
+		if !appRowHoldsFolder(f, target, remoteFiles, local) {
+			guardLive := readLiveFiles
+			if !result.DraftPreexisted && liveFiles == nil {
+				guardLive = func() (map[string]string, error) { return remoteFiles, nil }
+			}
+			if err := others.check(f, existing.App, guardLive, local, existing.Draft, driftAsk{apply: opts.Apply}); err != nil {
+				return refuseUnwritten(err)
+			}
+		}
 		// Whether the app's metadata already agrees, for the live-equals-desired
 		// leg of the guard: the allowlists, and the title (whose own drift leg is
 		// appTitleLeg). Files alone agreeing is not "nothing to overwrite".
@@ -477,14 +583,20 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created)
 	stop := func(err error) (*appPushResult, error) {
 		// A stop before anything landed — the server refused the push's first
-		// write — is still a refusal before the first write, and an apply
+		// write — is still a refusal before the first write, and the push
 		// discards the copy of live it checked out (see the same lines in runPush).
 		// Not when a write's outcome is unknown (Uncertain): it may have landed.
 		if len(result.AccessChanges) == 0 && result.Rename == nil && len(result.Settings) == 0 &&
-			len(result.Pushed) == 0 && len(result.Deleted) == 0 && len(result.Uncertain) == 0 && ownCheckout() {
-			err = discardUnwrittenCheckout(ctx, true, target.ID, "app", client.DiscardDataAppDraft, err)
-			result.Error = err.Error()
-			return result, err
+			len(result.Pushed) == 0 && len(result.Deleted) == 0 && len(result.Uncertain) == 0 {
+			own, unknown := ownCheckout()
+			if own {
+				err = discardUnwrittenCheckout(ctx, true, target.ID, "app", client.DiscardDataAppDraft, err)
+				result.Error = err.Error()
+				return result, err
+			}
+			if unknown != nil {
+				err = keptCheckout(err, target.ID, unknown)
+			}
 		}
 		result.Error = err.Error()
 		saveAppBaseline(f, target, landed)
@@ -583,6 +695,9 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		if err := anchorAfterPush(f, head, opts.Force); err != nil {
 			return result, err
 		}
+		if err := others.recordSeen(f); err != nil {
+			return result, err
+		}
 		return result, nil
 	}
 
@@ -679,6 +794,9 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		return result, err
 	}
 	if err := anchorAfterPush(f, head, opts.Force); err != nil {
+		return result, err
+	}
+	if err := others.recordSeen(f); err != nil {
 		return result, err
 	}
 	// Set BEFORE EVERY return below, not after one of them. A push that wrote
@@ -975,7 +1093,6 @@ func appTitleHeadVouches(live *api.DataApp, targetID string, head headAgreement)
 // atBaseline and remote are the remote in the baseline's aliases and the
 // folder's current ones — see checkDrift. row is the app those files are of.
 func checkAppDrift(f *folder, row *api.DataApp, remote, atBaseline, local map[string]string, force bool, head headAgreement, ask driftAsk) (driftVerdict, error) {
-	targetID := row.ID
 	baseline := f.State.For(f.Baseline())
 	remoteHashes := make(map[string]string, len(remote))
 	for path, content := range remote {
@@ -1016,6 +1133,7 @@ func checkAppDrift(f *folder, row *api.DataApp, remote, atBaseline, local map[st
 			describeDrifted(drift, meta))
 		return driftVerdict{Bypassed: true}, nil
 	}
+	targetID := row.ID
 	if baseline == nil && appMetaAgrees(f, row) && filesAgree(remote, local) {
 		// LIVE EQUALS DESIRED with no baseline: see checkDrift's copy.
 		noteLiveEqualsDesired(targetID)

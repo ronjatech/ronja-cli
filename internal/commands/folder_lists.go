@@ -14,9 +14,10 @@ import (
 // app's ronja.json may declare, each entry a Folder and the role the list
 // gives the row there.
 //
-// An entry names its Folder as the server's writer naming rule reads it — a
-// name in the row's own feature ("Inbox", "Inbox/2026"), a feature's address
-// ("Sales:/") or an id — and is sent as written, so the server resolves it at
+// An entry names a whole Folder as the server's writer naming rule reads it —
+// a name in the row's own feature ("Inbox"), a feature's address ("Sales:/")
+// or an id; the server refuses a path inside a Folder ("Inbox/2026"), naming
+// the Folder — and is sent as written, so the server resolves it at
 // save, in the stack's feature. A name therefore deploys to every stack, where
 // an id would name one organization's Folder; and a Folder renamed since the
 // file was written is refused at push, naming the entry, as a workflow's

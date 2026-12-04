@@ -101,31 +101,27 @@ type DataApp struct {
 	// or a maintainer of the feature that governs it); publish routes on it.
 	// The commit still applies the submitted-for-review and self-approval rules.
 	CanDecide *bool `json:"canDecide,omitempty"`
-	// BaseVersionID is what the DRAFT was forked from — and ⚠️ it does NOT mean
-	// what the identically-named field on Workflow means, which is why
-	// `app clone` resolves its anchor through dataAppCloneAnchor rather than
-	// through cloneAnchor.
+	// BaseVersionID is the app's newest version when the DRAFT was checked out
+	// or restored, or the app's own id when it had none: what rworkflow stamps
+	// on a workflow draft, and what POST :id/commit compares with the head.
 	//
-	// Two writers, two meanings:
-	//
-	//   - An ordinary checkout (rdataapp.buildDraftFromParent) stamps
-	//     optional.Value(parent.ID) — the LIVE APP'S OWN ID — for every draft,
-	//     whether or not the app has committed versions. rworkflow stamps the
-	//     head VERSION row's id in the same place. So on a versioned app this
-	//     value is not a version at all, and comparing it with what
-	//     DataAppHeadVersionID answers can only ever fail.
-	//   - RestoreFromVersion stamps the real version id being restored, which is
-	//     the workflow meaning.
-	//
-	// The two are told apart by the value: equal to the app's identity id means
-	// the parent-id sentinel, anything else is a genuine version snapshot.
+	// ⚠️ A draft opened by an older server carries the app's own id even on a
+	// versioned app, so a base equal to the identity id names no version; see
+	// dataAppCloneAnchor.
 	//
 	// Null on every other row.
 	BaseVersionID string `json:"baseVersionID"`
 
-	CreatedBy string    `json:"createdBy"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	CreatedBy string `json:"createdBy"`
+	// CreatedByName names CreatedBy (display name, else email; empty for
+	// someone no longer in the organization). Only GET :id/versions sends it.
+	CreatedByName string `json:"createdByName,omitempty"`
+	// CreatedByCaller reports that the signed-in credential published this
+	// version; nil from a server that predates it. Only GET :id/versions
+	// sends it.
+	CreatedByCaller *bool     `json:"createdByCaller,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 
 	// URL is the absolute frontend /apps/<id> page, stamped by the SERVER
 	// (api/v2/dataapp.DataAppView) on the single-row routes. Never built here —

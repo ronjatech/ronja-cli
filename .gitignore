@@ -5,3 +5,8 @@ dist/
 
 # `go build -o ronja ./cmd/ronja` per README — a local binary, never committed.
 /ronja
+/ronja-outpost
+/ronja-outpost.exe
+/stubserver
+/stubserver.exe
+*.msi

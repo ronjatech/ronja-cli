@@ -250,22 +250,30 @@ func runSyncManagedCommand(ctx context.Context, args []string, verb string, each
 	return syncManagedExit(report, verb)
 }
 
+// credentialRefusal is a probe refusal that holds for every folder this
+// credential would adopt on this instance, whatever its feature.
+type credentialRefusal struct{ error }
+
+func (e credentialRefusal) Unwrap() error { return e.error }
+
 // probeManagedState reads one folder's state in a stack's feature, to learn
 // before writing a folder id that the instance serves /managed, that this
 // credential may read it, and that the feature is one it can use — the
 // refusals describeManagedReadError names, without a folder to name them for.
+// The token, route and scope refusals are a credentialRefusal; the rest (the
+// feature's, a transient failure) are per folder.
 func probeManagedState(ctx context.Context, resolved *config.Resolved, stack string, st wfdir.Stack, folderID string) error {
 	if resolved.Token == "" {
-		return fmt.Errorf("an adopted folder keeps its state on %s, and this credential has no token to read it with. Sign in (`ronja login`) or set RONJA_TOKEN", resolved.URL)
+		return credentialRefusal{fmt.Errorf("an adopted folder keeps its state on %s, and this credential has no token to read it with. Sign in (`ronja login`) or set RONJA_TOKEN", resolved.URL)}
 	}
 	_, err := stackClient(resolved, st.Key(), st).ReadManaged(ctx, st.FeatureID, folderID)
 	switch {
 	case err == nil:
 		return nil
 	case noManagedRoute(err):
-		return fmt.Errorf("%s does not serve /api/v2/managed (an instance older than server-side state), so it cannot keep this folder's records — adopt it against an instance that does", resolved.URL)
+		return credentialRefusal{fmt.Errorf("%s does not serve /api/v2/managed (an instance older than server-side state), so it cannot keep this folder's records — adopt it against an instance that does", resolved.URL)}
 	case api.WireCodeOf(err) == api.InsufficientScopeCode:
-		return fmt.Errorf("an adopted folder keeps its state on the server, and this token may not read it: adopting needs the structure:read and structure:write scopes, beside each kind's own. %w", err)
+		return credentialRefusal{fmt.Errorf("an adopted folder keeps its state on the server, and this token may not read it: adopting needs the structure:read and structure:write scopes, beside each kind's own. %w", err)}
 	}
 	return fmt.Errorf("read the state of stack %q (feature %s) from %s: %w", stack, st.FeatureID, resolved.URL, err)
 }

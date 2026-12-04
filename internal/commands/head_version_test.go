@@ -236,13 +236,16 @@ func TestAppFreshCheckoutRefusesWhenSomebodyPublished(t *testing.T) {
 	writeLocal(t, root, "App.tsx", "mine\n")
 	freshCheckout(t, root)
 
-	f.versions["app-1"] = []api.DataApp{{ID: "dav-2"}, {ID: "dav-1"}}
+	f.snapshotHead("app-1")
+	f.files["app-1"] = []api.DataAppFile{{Path: "App.tsx", Content: "colleague\n", DataAppID: "app-1"}}
+	f.versions["app-1"] = []api.DataApp{{ID: "dav-2", CreatedBy: "usr-colleague", CreatedByName: "Colleague"}, {ID: "dav-1"}}
+	f.versionFiles["dav-2"] = f.files["app-1"]
 
 	_, err = runCLI(t, root, "app", "push", "--no-validate")
 	if err == nil {
 		t.Fatal("a push onto an app that was published to since the clone must be refused")
 	}
-	for _, want := range []string{"dav-1", "dav-2", "published to"} {
+	for _, want := range []string{"dav-1", "dav-2", "published by Colleague"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal must name what moved (missing %q): %v", want, err)
 		}

@@ -62,8 +62,10 @@ const maxDiscardBody = 64 << 10
 // context cannot cover — a host that accepts the connection and then says
 // nothing at all.
 const (
-	clientTimeout      = 120 * time.Second
-	requestTimeout     = 30 * time.Second
+	clientTimeout  = 120 * time.Second
+	requestTimeout = 30 * time.Second
+	// Stays above the server's 90 s health-check run budget (httpCheckRunBudget),
+	// or a check POST/PUT gives up before the server's answer, saved or refused, arrives.
 	slowRequestTimeout = 120 * time.Second
 )
 

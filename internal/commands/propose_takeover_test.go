@@ -87,7 +87,7 @@ func TestProposeTakeOverContinuesAnAppAnotherFolderHolds(t *testing.T) {
 	if secondID == "" || secondID == firstID || kpiHolder(f) != secondID {
 		t.Fatalf("after the takeover the app is held by %q; first %q, second %q", kpiHolder(f), firstID, secondID)
 	}
-	if report.Setup == nil || len(report.Setup.TookOverFrom) != 1 || !strings.Contains(report.Setup.TookOverFrom[0], firstID) {
+	if len(report.Setup) != 1 || len(report.Setup[0].TookOverFrom) != 1 || !strings.Contains(report.Setup[0].TookOverFrom[0], firstID) {
 		t.Fatalf("the report does not name the folder taken over from: %+v", report.Setup)
 	}
 	if report.Status != changeListUnsent || report.Counts.Modified != 1 || len(f.changeLists.proposals) != 2 {
@@ -109,7 +109,7 @@ func TestProposeTakeOverContinuesAnAppAnotherFolderHolds(t *testing.T) {
 	} else {
 		var again proposeReport
 		decodeJSONInto(t, out, &again)
-		if again.Setup != nil || kpiHolder(f) != secondID {
+		if len(again.Setup) != 0 || kpiHolder(f) != secondID {
 			t.Fatalf("a second propose --take-over took over again: %+v, holder %q", again.Setup, kpiHolder(f))
 		}
 	}

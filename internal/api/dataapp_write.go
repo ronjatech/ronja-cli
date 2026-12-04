@@ -12,10 +12,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // CreateDataAppInput is the body of POST /dataapp, mirroring the subset of
@@ -375,8 +377,7 @@ func (c *Client) CommitDataAppDraft(ctx context.Context, draftID, ifDraftVersion
 //
 // The server orders them (committed_at DESC, id DESC) — the same TOTAL order
 // rworkflow uses, and for the same reason. committed_at alone is not total:
-// rdataapp.commitDraftInTx stamps it from one `now` taken before the parent row
-// lock, so two commits the lock serialized can share a timestamp, and two reads
+// two commits whose clock reads are equal share a timestamp, and two reads
 // of an untiebroken list could then disagree about which is the head. The drift
 // guard reads a differing head as "somebody published" and refuses — safe, but
 // a deploy refused for a reason no message can explain. The id tiebreak removes
@@ -396,13 +397,11 @@ func (c *Client) ListDataAppVersions(ctx context.Context, parentID string) ([]Da
 // recently committed version, or — when it has never been versioned — the app's
 // OWN id.
 //
-// The parent-id fallback matches HeadVersionID's, and here it is a CONVENTION
-// of this client rather than a mirror of a server-side resolver: rdataapp has no
-// commit CAS to have one. What it does mirror is the ORDER — rdataapp's
-// versionHeadOrder is total — so element 0 is an identity two readers agree on
-// and not merely whichever tied row the plan produced. The value is compared for
-// equality against a value this same function produced, and it is a real id
-// rather than "", so "never versioned" stays
+// The parent-id fallback matches HeadVersionID's and rdataapp's own head
+// resolver, which stamps it as a draft's base on an app with no versions. It
+// also mirrors the ORDER — rdataapp's versionHeadOrder is total — so element 0
+// is an identity two readers agree on and not merely whichever tied row the
+// plan produced. It is a real id rather than "", so "never versioned" stays
 // distinguishable from "nothing recorded", which is the difference between an
 // anchor that vouches and one that refuses.
 func (c *Client) DataAppHeadVersionID(ctx context.Context, parentID string) (string, error) {
@@ -410,10 +409,43 @@ func (c *Client) DataAppHeadVersionID(ctx context.Context, parentID string) (str
 	if err != nil {
 		return "", err
 	}
+	return DataAppHead(parentID, versions), nil
+}
+
+// DataAppHead is DataAppHeadVersionID over a version list already read.
+func DataAppHead(parentID string, versions []DataApp) string {
 	if len(versions) == 0 {
-		return parentID, nil
+		return parentID
 	}
-	return versions[0].ID, nil
+	return versions[0].ID
+}
+
+// PublishedSinceDraftCode is the `code` of the commit route's 409 refusing a
+// draft opened before the version now live (rdataapp.PublishedSinceDraftCode).
+const PublishedSinceDraftCode = "published_since_draft"
+
+// PublishedSinceDraft is that 409's details.
+type PublishedSinceDraft struct {
+	HeadVersionID string    `json:"headVersionID"`
+	PublishedBy   string    `json:"publishedBy"`
+	PublishedAt   time.Time `json:"publishedAt"`
+}
+
+// AsPublishedSinceDraft reports whether err is that refusal. The details are
+// top-level keys beside `code`; see AsAddressClaimed.
+func AsPublishedSinceDraft(err error) (*PublishedSinceDraft, bool) {
+	var apiErr *Error
+	if !errors.As(err, &apiErr) {
+		return nil, false
+	}
+	var body struct {
+		Code string `json:"code"`
+		PublishedSinceDraft
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &body) != nil || body.Code != PublishedSinceDraftCode {
+		return nil, false
+	}
+	return &body.PublishedSinceDraft, true
 }
 
 // DiscardDataAppDraft deletes a draft, throwing its uncommitted changes away.

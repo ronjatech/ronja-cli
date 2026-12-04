@@ -120,7 +120,7 @@ func TestUnmovedAcrossADeclaredSetChange(t *testing.T) {
 	if Unmoved(moved, recorded) {
 		t.Error("an edited expression reads as unmoved")
 	}
-	// Undeclared at record time, so a UI silence is not movement.
+	// Undeclared at record time, so a silence made elsewhere is not movement.
 	silenced := live
 	silenced.Enabled = false
 	if !Unmoved(silenced, recorded) {

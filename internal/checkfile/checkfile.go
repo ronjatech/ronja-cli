@@ -15,10 +15,10 @@
 // THREE-STATE, on the `ronja automation` precedent: `severity`, `description`
 // and `enabled` may each be absent, and an absent one is a field this file does
 // not manage. On a create it takes the server's default (warn, "", enabled); on
-// an update it is never sent. So a check silenced in the app is not re-enabled
-// by a push of a file that does not say `enabled`, and the fingerprint a push
-// records (Projection) covers only the fields the file declares — a UI silence
-// of such a check is not drift.
+// an update it is never sent. So a check silenced elsewhere (in a chat or over
+// the API) is not re-enabled by a push of a file that does not say `enabled`,
+// and the fingerprint a push records (Projection) covers only the fields the
+// file declares — such a silence is not drift.
 package checkfile
 
 import (

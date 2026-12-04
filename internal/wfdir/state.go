@@ -181,6 +181,12 @@ type InstanceState struct {
 	// compares through the folder's current aliases, as every baseline did
 	// before.
 	AliasesRecorded bool `json:"aliasesRecorded,omitempty"`
+	// SeenVersionID is a data app's newest version this folder is known to
+	// hold everything of (the app's own id before it had one): written by
+	// clone, a pull onto live, a push whose published-by-other check passed,
+	// and a publish. Set carries it into the baseline that replaces this one,
+	// so a refresh that saw nothing new, a discard's above all, keeps it.
+	SeenVersionID string `json:"seenVersionID,omitempty"`
 }
 
 // AliasesUnrecorded reports a workflow or data-app baseline that says nothing
@@ -453,6 +459,9 @@ func (s *State) Set(key BaselineKey, inst *InstanceState) {
 	url := key.Key.URL
 	if norm, err := config.NormalizeURL(url); err == nil {
 		url = norm
+	}
+	if prev := s.For(key); prev != nil && inst.SeenVersionID == "" {
+		inst.SeenVersionID = prev.SeenVersionID
 	}
 	s.drop(key)
 	s.Instances = append(s.Instances, InstanceBaseline{URL: url, TenantID: key.Key.TenantID, Stack: key.Stack, State: inst})

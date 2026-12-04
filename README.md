@@ -400,9 +400,28 @@ Or take a binary from the
 [releases](https://github.com/ronjatech/ronja-cli/releases) — `darwin` and
 `linux` as `.tar.gz`, `windows` as `.zip` holding `ronja.exe`; `amd64` and
 `arm64` each. On Windows that is the route that needs neither Go nor admin
-rights: unzip `ronja.exe` into a folder of your own (for example
-`%LOCALAPPDATA%\Programs\ronja`) and add it to your user `Path`. A process
-already running, Claude Code included, reads `Path` only when it starts.
+rights: unzip `ronja.exe` into `%LOCALAPPDATA%\Programs\ronja`, then add that
+folder to your user `Path` with this script, saved as `add-ronja-to-path.ps1`
+and run with `powershell -NoProfile -ExecutionPolicy Bypass -File add-ronja-to-path.ps1`:
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path $env:LOCALAPPDATA 'Programs\ronja'
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+$old = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+if (-not (Test-Path -LiteralPath (Join-Path $dir 'ronja.exe'))) { throw "ronja.exe is not in $dir. Unpack it there first." } elseif ($old -split ';' | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $dir }) { "Already on your user PATH: $dir" } else { $key.SetValue('Path', ($old -replace '(?<=[^;])$', ';') + $dir, 'ExpandString'); [Environment]::SetEnvironmentVariable('RONJA_PATH_CHANGED', '1', 'User'); [Environment]::SetEnvironmentVariable('RONJA_PATH_CHANGED', [NullString]::Value, 'User'); "Added to your user PATH: $dir" }
+```
+
+It stops when `ronja.exe` is not in that folder, adds the folder only when it
+is missing, and writes every other entry back as stored, `%VAR%` references
+included; setting and clearing a throwaway variable is what tells Windows the
+environment changed. Never `setx PATH`: it cuts the value at 1024 characters,
+and the usual `setx PATH "$env:PATH;…"` copies the system `Path` into the
+user's. An update replaces `ronja.exe` where it is and never changes `Path`. A
+process already running, Claude Code included, reads `Path` only when it
+starts. `/llms.txt`, the Claude Code setup page in `docs-site/` and the Windows
+CI job all use this exact block, and CI fails when they drift (`cli_test.yml`,
+`llms_cli_install_test.go`).
 
 Homebrew puts it somewhere already on your `PATH`. After `go install` it lands
 in the Go bin directory, which often is not:
@@ -650,6 +669,352 @@ With a version stamp (releases get this automatically — see below):
 go install -ldflags "-X github.com/ronjatech/ronja-cli/internal/commands.Version=$(git describe --tags)" ./cmd/ronja
 ```
 
+## The outpost program (`ronja-outpost`)
+
+A second binary, built from `cmd/ronja-outpost` and released with `ronja` when
+it changed, for
+a company's IT to install as a service on a machine inside its own network
+(customer guide: <https://ronja.tech/docs/guides/set-up-an-outpost/>;
+design: `claude/design/architecture/outposts.md`). It is a separate binary
+because the installed service must change rarely while the CLI ships often,
+and `ronja` links none of it (`go list -deps ./cmd/ronja` shows no
+`internal/outpost` and no `golang.org/x/sys/windows/svc`).
+
+```
+ronja-outpost install --code <code> (--allow <range>:<ports>[/udp] ... | --allow-all) [--dns <suffix>] [--url …] [--ca-file …] [--no-self-update]
+ronja-outpost status       # the service's state, the last report's answer, the list, each check, updates (sudo on Linux)
+ronja-outpost update       # the newest signed release, through the same swap as self-update
+ronja-outpost uninstall    # the service, its keys and its config
+ronja-outpost run          # the service's entry (run --worker is the supervised worker)
+```
+
+- **Install** links with the one-time code (`POST /api/v2/outpost/link`, signed
+  with the key it sends), makes the outpost key (ed25519) and the network key
+  (X25519) on the machine, and starts the service. The machine's list is
+  required; installing with neither `--allow` nor `--allow-all` refuses, naming
+  both. Run again **without** a code to replace the list: the link and the key
+  stay. Run again **with** a code to link again with new keys.
+- **The service** is a small supervisor (`internal/outpost/supervisor.go`) that
+  runs the worker as a child process and starts it again with backoff (1 s
+  doubling to a minute, reset after two stable minutes). On Linux it is the
+  systemd unit `ronja-outpost.service` with `Restart=always`, under the user
+  `ronja-outpost`, config in `/etc/ronja-outpost`, key and state in
+  `/var/lib/ronja-outpost` (mode 0600, the service user's). On Windows it is the
+  service `RonjaOutpost` under the virtual account `NT SERVICE\RonjaOutpost`,
+  with restart recovery, its files in `%ProgramData%\Ronja Outpost`, owned by
+  Administrators, behind an ACL that admits only SYSTEM, Administrators and
+  that account; a job object ends the worker with the supervisor. Install
+  checks that folder before it reads anything in it: one another account made
+  first (anyone may make a folder in ProgramData and keep handles open to it)
+  is moved aside unread, to `Ronja Outpost.moved-<time>`, and a fresh one is
+  made with the ACL; one an install made keeps its config and key, and
+  everything in it is given back to Administrators and the folder's ACL.
+- **Keys** are sealed to the machine id, read from the OS at every start and
+  never stored (`MachineGuid` on Windows, `/etc/machine-id` on Linux): DPAPI at
+  machine scope with the id as entropy on Windows, AES-GCM keyed by the id on
+  Linux. A key file copied to another machine does not open there.
+- **The worker** reports every 5 minutes (`POST /api/v2/outpost/report`, signed
+  with the server's signing string; `internal/outpost/outpost_test.go` and
+  `backend/resource/routpost/routpost_test.go` hold one golden) with jittered
+  backoff on failure, its version, system, machine id, the machine's list,
+  and a TCP check of each listed single address and port. A report that has
+  no answer within a minute is cut and counts as failed. A
+  `revoked` answer stops it for good: Linux exits 78, which the unit does not
+  restart; Windows stops the service with code 0, which recovery does not
+  restart.
+- **Network**: HTTPS to the server only (plain HTTP to this machine for local
+  development), through `HTTPS_PROXY` (recorded at install), the Windows
+  WinHTTP proxy, and `--ca-file` for a proxy that inspects TLS.
+
+**Updates.** The installed program is the supervisor and stays as installed;
+the worker runs either it or a release under the versions directory
+(`/var/lib/ronja-outpost/versions`, `%ProgramData%\Ronja Outpost\versions`,
+`internal/outpost/versions.go`).
+
+- A report's answer may name a `wantedVersion`: the release pinned in the
+  server's `RONJA_OUTPOST_WANTED_VERSION`, named even to an outpost ahead of
+  it (which is how staff roll a release back), or else the newest signed
+  outpost release (see Releases below), named only to an outpost behind it. A pin that is not a release
+  version is ignored and logged at every lookup. The worker fetches it through `GET /api/v2/outpost/release/:version/:platform`,
+  signed as a report is, and checks it **before it keeps a byte**: the release's
+  checksums must carry a detached ed25519 signature by one of the two release
+  keys compiled in from `internal/outpost/releasekeys.go` (primary and backup,
+  so one can be replaced), they must list this platform's file for that
+  version, and the file must match its checksum. A release that fails is
+  refused, the old version keeps running, and the worker records it as failed.
+  A release that cannot be fetched (a download has ten minutes) is not
+  recorded as failed, so a busy server or a proxy that cuts long downloads
+  only delays it: the worker asks for that version again after 5 minutes,
+  then 30, then every 2 hours.
+- The worker stages a checked release beside the old one and exits with status
+  75. The supervisor checks the signature again with its own keys, starts the
+  new worker and keeps it only if it makes a successful report within 2
+  minutes; if it exits, fails its check or stays silent, the supervisor stops
+  it, starts the old one and records the release as failed. A trial the whole
+  service stopped during is started at most 3 times. Every report names the
+  last failed release (`failedVersion`) for 24 hours, and the server does not
+  ask for it while it is named, so a release that failed only because the
+  network was down is tried again the next day. The current and the previous
+  release stay on disk.
+- **The supervisor checks the kept release before every start**, signature
+  and checksum, as it checks a new one. A kept release whose file changed on
+  disk is refused, logged, recorded as failed and removed, and the installed
+  program runs instead.
+- A reinstall, or a `.deb`/`.rpm` upgrade, starts again from the installed
+  program: the versions state belongs to the supervisor's version.
+- **IT turns it off** with `install --no-self-update` (the MSI's
+  `NOSELFUPDATE=1`), recorded in the config and reported as `selfUpdate: false`;
+  the server then names no version, and the Outposts page shows "Self-update
+  off" and when a newer release exists. Installing again without the flag
+  keeps the choice; `--no-self-update=false` (`NOSELFUPDATE=0`) turns it on.
+  `install` with neither `--code` nor a list keeps the link and the list, so
+  the flag (or the MSI's `NOSELFUPDATE` alone) changes only that.
+- **`ronja-outpost update`** swaps nothing itself: it leaves a request for the
+  worker, restarts the service and waits up to 14 minutes. The worker fetches
+  the newest release through `GET /api/v2/outpost/download/:platform`, checks
+  it as above and stages it, and the supervisor tries it as above.
+- **What the first install trusts.** `install.sh` and the MSI are fetched from
+  the server over TLS; `install.sh` checks the SHA-256 the server wrote into
+  it, and the MSI is Authenticode-signed once Ronja's certificate exists. The
+  server itself hands out a release only when its checksums are signed by a
+  release key it trusts (`backend/lib/clirelease/releasekeys.go`, a copy of
+  the CLI's file held to it by a test), so both carry only releases an outpost
+  would take. From then on every update is checked on the machine.
+- **The release signing keys** are in AWS KMS: how they are made, used and
+  rotated is under [The release signing keys](#the-release-signing-keys).
+
+**Releases.** The outpost rides the CLI release, but a release carries a new
+outpost only when it must, since every outpost release is an update every
+self-updating outpost downloads. `scripts/outpost-release-version.sh` decides
+in `cli_release.yml`, after setup-go, from what the mirror published: the
+current carrier C is the release the mirror's Latest names in its
+`outpost-release.txt` (by the server's rules below), or the Latest itself when
+it lists none. This release carries when any of these holds, and the log says
+which:
+
+1. C cannot be confirmed: its `checksums.txt` does not verify against the
+   committed release keys, lists no linux program, or that program does not
+   download and match.
+2. C is a prerelease, or has no MSI with a signed `.sha256`.
+3. C is not a tag in this repository (a manual release).
+4. The outpost's inputs changed between C and this commit: the directories of
+   the module's own packages that `cmd/ronja-outpost` builds from on linux or
+   windows (their tests aside), `go.mod`, `go.sum`, `packaging/`,
+   `.goreleaser.yaml` and `.github/workflows/cli_release.yml`.
+5. The Go building this release (setup-go takes the newest 1.26.x every run)
+   is newer than the Go that built C's program.
+
+Otherwise it names C. A release that carried is the Latest's carrier from then
+on, so a carry a failed check forced is not repeated. A release whose msi job
+failed is repaired by the next release, which carries because C has no MSI;
+an msi job that keeps failing (an expired certificate, a broken WiX)
+republishes the outpost on every stable release, each such run red, until it
+is fixed. A release that carries no outpost has none of its files: GoReleaser
+skips its build (`skip`, from `OUTPOST_IN_RELEASE`) and its packages
+(`--skip=nfpm`), and the msi job does not run. Every release carries
+`outpost-release.txt`, one line naming the
+release that carries the outpost, listed in the signed `checksums.txt` and
+published with it. The server reads the Latest release's and offers the
+release it names, by that release's tag and its own signed checksums; a
+release without the file (every one before it) carries its own. A file that
+is missing from the signed checksums or does not match them, or names
+something that is not a release version or is newer than the Latest, is
+refused and logged, and the instance keeps offering what it did.
+
+In a release that carries it, GoReleaser builds the outpost for linux and
+windows amd64 as bare binaries listed in `checksums.txt`, plus `.deb` and `.rpm` packages that hold
+the program only; removing the package (not upgrading it) runs `ronja-outpost
+uninstall` first (`packaging/preremove.sh`). The MSI (`packaging/windows/ronja-outpost.wxs`, WiX 5) is
+built by the `msi` job of `cli_release.yml` on a Windows runner, signed when
+the `WINDOWS_SIGNING_CERT_PFX_BASE64` and `WINDOWS_SIGNING_CERT_PASSWORD`
+secrets exist (the log says when they do not), and attached with its
+`.sha256`; a prerelease gets none, since an MSI version is three numbers.
+GoReleaser's `signs:` runs `packaging/sign-release.sh` on `checksums.txt`, so
+its `.sig` is published with the release, and the msi job signs the MSI's
+`.sha256` the same way, both with the primary key in KMS. Without the signer's
+variables, or with a key that does not sign or whose public half is not
+committed, the release job fails before the mirror is tagged, and
+`sign-release.sh` refuses too: an unsigned newest release would
+leave every instance started after it (each deploy) with no outpost to hand
+out. The server hands all of these out from its own host
+(`GET /api/v2/outpost/install.sh`, `GET /api/v2/outpost/download/:platform`),
+fetched from the mirror and checked by their signed checksums, so a locked-down
+network needs only the Ronja host. An instance fetches at most two files at
+once and holds six, and hands out only the newest signed (or pinned) outpost release,
+or the last signed one while the newest is not, and the two before it that it
+named newest; a newer version, which another instance may already name, makes
+it ask the mirror for the newest again, at most once a minute. The release
+route shares that cache.
+`cli_test.yml`'s `outpost-linux` and `outpost-windows` jobs install the real
+service against `internal/outpost/stubserver`, kill and restart it, revoke it
+and uninstall it, update it in place to a release signed with a throwaway key,
+see a release that cannot report rolled back, update it as IT, and build and
+install the MSI silently.
+
+### The release signing keys
+
+The two outpost release keys are Ed25519 keys in AWS KMS in the production
+account (eu-north-1): `alias/ronja-outpost-release-primary` and
+`alias/ronja-outpost-release-backup`. Their private halves never leave KMS.
+KMS's `ED25519_SHA_512` with `--message-type RAW` is plain Ed25519 over the
+message, so its signature is the one an outpost and the server check: over
+`outpost.ReleaseMessage` (a context line, then the checksums file byte for
+byte), written to the `.sig` as base64 of its 64 bytes. KMS signs at most 4096
+bytes this way, and `sign-release.sh` refuses a larger message.
+
+`cli_release.yml`'s release and msi jobs run in their own GitHub environment,
+`outpost-release`, and sign as their own role, `ronja-outpost-release-signer`,
+whose trust admits only a job in that environment and which may sign with the
+signing key (the primary) and nothing else. It is not `ronja-release-prod`, which deploys
+production and must not reach GoReleaser. Each key's policy denies `kms:Sign`
+to every other principal (the backup's to every principal), while the account
+root keeps `kms:*`. The jobs sign in through GitHub's OIDC minutes before they
+sign and pass the credentials by `env:` to the steps that sign: the key check,
+Build and publish, and the msi job's Sign the checksum. What this buys is that
+no key can be copied out, a session lasts an hour, and every signature is in
+CloudTrail; the steps of one job are not isolated from each other.
+`packaging/sign-release.sh` writes the message with `releasesign message`,
+signs it with `aws kms sign`, and checks the `.sig` with `releasesign verify`
+against the keys committed in both `releasekeys.go` files, so a key whose
+public half is not committed fails the step. The key check signs a probe that
+way before the mirror is tagged.
+
+**Who can sign.** Only a job in the `outpost-release` environment signs
+directly, and who can run one is decided by that environment's rule and by who
+can put a commit on `main` or tag one `v*`. A production account admin can sign
+by first changing a key policy or the signer role, and CloudTrail records it:
+each `Sign` and `PutKeyPolicy` (event source `kms.amazonaws.com`) and each
+change to the role, for example
+`aws cloudtrail lookup-events --region eu-north-1 --lookup-attributes AttributeKey=EventName,AttributeValue=PutKeyPolicy`.
+That risk is accepted. If it should not be, the step is to move both keys and
+the signer role to a separate AWS account that production admins cannot reach.
+
+`releasesign genkey` and `sign` (with `RELEASESIGN_KEY`) make and use a
+throwaway key, for tests and local rehearsals only; a release is never signed
+with one. `cli_test.yml`'s outpost jobs sign one throwaway release through
+`sign-release.sh` with `packaging/testdata/aws` standing in for KMS.
+
+**Setting them up**, once, as an admin of the production account and of the
+GitHub repository, in this order. No release key's private half is shown or
+handled at any step.
+
+1. The `outpost-release` environment, admitting only `main` and `v*` tags, as
+   `production` does. Do this first, and never dispatch `cli_release.yml` from
+   a branch before it exists: a job that names an unknown environment creates
+   it with no rule. If it already exists, add the rule.
+
+```bash
+gh api -X PUT repos/ronjatech/ronja/environments/outpost-release \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/ronjatech/ronja/environments/outpost-release/deployment-branch-policies -f name=main -f type=branch
+gh api -X POST repos/ronjatech/ronja/environments/outpost-release/deployment-branch-policies -f name='v*' -f type=tag
+```
+
+2. The two keys and the signer role. The keys and their aliases
+   (`alias/ronja-outpost-release-primary` and `-backup`) were created by hand;
+   their key policies and the role `ronja-outpost-release-signer` are the infra
+   repository's `cmd/github-oicd` (`outpost.go`), applied by a production admin
+   with `pulumi up -s prod` there. That program adopts each
+   key by its id and never creates one: a new key would have a new public
+   half, which no outpost or server trusts. The role's trust admits only a job
+   in `outpost-release`, and its one permission is `kms:Sign` on the signing
+   key (`outpostSigningKey`, the primary).
+
+3. The two variables on `outpost-release` (variables, not secrets: neither is a
+   credential), read from the role itself with your own credentials, so the
+   key named is always the one the role may sign with:
+
+```bash
+gh variable set OUTPOST_RELEASE_SIGNER_ROLE_ARN --env outpost-release --repo ronjatech/ronja \
+  --body "$(aws iam get-role --role-name ronja-outpost-release-signer --query Role.Arn --output text)"
+gh variable set OUTPOST_RELEASE_KMS_KEY --env outpost-release --repo ronjatech/ronja \
+  --body "$(aws iam get-role-policy --role-name ronja-outpost-release-signer --policy-name sign-outpost-releases \
+    --query 'PolicyDocument.Statement[0].Resource' --output text)"
+```
+
+4. The release workflow's other credentials, re-entered in `outpost-release`
+   (GitHub never shows a secret again, so they are made anew). Generate a new
+   private key for the CLI deploy GitHub App (the App's settings, Private
+   keys) and put it straight into the new environment. Add the Windows
+   certificate secrets to `outpost-release` only once the certificate exists.
+   The copies in `production` stay until step 6: `main`'s `cli_release.yml`
+   reads them there until this is merged.
+
+```bash
+app_key="$HOME/Downloads/<the .pem GitHub downloaded>"
+gh variable set CLI_DEPLOY_APP_ID --env outpost-release --repo ronjatech/ronja \
+  --body "$(gh variable get CLI_DEPLOY_APP_ID --env production --repo ronjatech/ronja)"
+gh secret set CLI_DEPLOY_APP_PRIVATE_KEY --env outpost-release --repo ronjatech/ronja < "$app_key"
+rm "$app_key"
+# Once the Windows certificate exists:
+#   gh secret set WINDOWS_SIGNING_CERT_PFX_BASE64 --env outpost-release --repo ronjatech/ronja < cert.pfx.b64
+#   gh secret set WINDOWS_SIGNING_CERT_PASSWORD --env outpost-release --repo ronjatech/ronja
+```
+
+5. The public halves, read with your own credentials (the DER
+   SubjectPublicKeyInfo KMS returns ends with the 32-byte key):
+
+```bash
+for which in primary backup; do
+  echo "$which: $(aws kms get-public-key --region eu-north-1 --key-id "alias/ronja-outpost-release-$which" \
+    --query PublicKey --output text | base64 -d | tail -c 32 | base64)"
+done
+```
+
+   Paste the primary's into `releaseKeyPrimary` and the backup's into
+   `releaseKeyBackup`, in both `internal/outpost/releasekeys.go` and
+   `backend/lib/clirelease/releasekeys.go`, and commit them. Until then the
+   committed keys are placeholders, so a build takes no update and the server
+   hands out no release; `backend/lib/clirelease`'s
+   `TestTheProductionReleaseKeysAreCommitted` fails until both are real keys,
+   so placeholders cannot merge. Once that is merged, a manual run of
+   `cli_release.yml` from `main` with publish unchecked proves the sign-in and
+   the key check without writing anything.
+
+6. Once that is merged and the rehearsal passed, the old copies leave
+   `production`, and the App's old private key is revoked in the App's
+   settings:
+
+```bash
+gh secret delete CLI_DEPLOY_APP_PRIVATE_KEY --env production --repo ronjatech/ronja
+gh variable delete CLI_DEPLOY_APP_ID --env production --repo ronjatech/ronja
+# And, if they are set there:
+#   gh secret delete WINDOWS_SIGNING_CERT_PFX_BASE64 --env production --repo ronjatech/ronja
+#   gh secret delete WINDOWS_SIGNING_CERT_PASSWORD --env production --repo ronjatech/ronja
+```
+
+**Signing with the backup.** Both keys share an account, a region and its
+admins, so the backup covers one key disabled or deleted by mistake, and
+rotation; a deliberate deletion or an account compromise takes both. A key
+only scheduled for deletion is not switched but restored:
+`aws kms cancel-key-deletion` and then `aws kms enable-key` on it. To sign
+with the backup: set `outpostSigningKey` to it in infra's
+`cmd/github-oicd/outpost.go` (if the primary is already deleted, take it out
+of the list in the same change, as below) and apply it (`pulumi up -s prod`),
+which moves both the key policies and the role's permission, then set
+`OUTPOST_RELEASE_KMS_KEY` again as in step 3.
+
+**Rotating a release key.** An outpost trusts only the keys compiled into the
+version it runs, so a rotation must keep every release verifiable by the keys
+already installed. The supervisor, which checks every release before it starts
+it, is the installed program and never updates, so **each install survives one
+rotation**: once both keys it was installed with are retired, it refuses every
+release and runs the installed program until IT installs again. Plan a second
+rotation as a reinstall everywhere. A `.sig` holds one signature, so replace
+one key of the pair at a time: create the new key in KMS by hand, with the
+nobody-signs policy, and move the outgoing key's alias to it
+(`aws kms update-alias`), all as `outpost.go`'s header says; add it to that
+file, which adopts it; put its public half in place of the outgoing one in
+both `releasekeys.go` files; and until every outpost reports a version that
+trusts the new pair, sign releases with the key both pairs share, as above for
+the backup. Then sign with the new key the same way, take the old one out of
+`outpost.go` and schedule its deletion. Taking a key out of `outpost.go`
+fails at the apply until Pulumi's delete guard on it is lifted: after the
+change merges, immediately before the `up`, run `pulumi state unprotect` on
+that key's URN (`pulumi stack --show-urns -s prod` lists it); the key stays in
+AWS.
+
 ## Releasing
 
 The published artifacts come from a **public mirror** of this directory at
@@ -812,8 +1177,15 @@ Validate a config change without releasing anything:
 ```bash
 brew install goreleaser
 cd cli && goreleaser check
-goreleaser release --snapshot --clean --skip=publish   # builds into cli/dist/
+echo v0.0.0 > /tmp/outpost-release.txt
+OUTPOST_IN_RELEASE=true OUTPOST_RELEASE_FILE=/tmp/outpost-release.txt \
+  goreleaser release --snapshot --clean --skip=sign   # builds into cli/dist/
 ```
+
+Checked with GoReleaser v2.20.3, what `cli_release.yml`'s `~> v2` resolved to;
+v2.10.2 already refuses this config (`homebrew_casks.binaries`), so use a
+current v2. The config requires both variables, which `cli_release.yml`
+sets: with `OUTPOST_IN_RELEASE=false`, add `--skip=nfpm`, as the workflow does.
 
 ### Credentials
 
@@ -829,28 +1201,23 @@ Set the App up once (org **Settings → Developer settings → GitHub Apps**):
   particular *not* Workflows, since the mirror has no workflows to push.
 - Install it on `ronjatech/ronja-cli` and `ronjatech/homebrew-tap` only.
 
-Then add both to this repo's **`production` environment** (Settings →
-Environments → production) — not to the repository-level secrets:
+Then add both to this repo's **`outpost-release` environment** (Settings →
+Environments → outpost-release) — not to the repository-level secrets, and not
+to `production`:
 
 | Name | Kind | Value |
 | --- | --- | --- |
 | `CLI_DEPLOY_APP_ID` | Environment **variable** | the App's numeric ID (not sensitive) |
 | `CLI_DEPLOY_APP_PRIVATE_KEY` | Environment **secret** | the generated `.pem`, pasted whole |
 
-The job declares `environment: production` to reach them, matching
-`releaser_prod.yml`. Scoping them there keeps the private key — which can mint
-write tokens for two public repos — reachable only from a job that opts in,
-rather than from every workflow in this repository.
+The release and msi jobs declare `environment: outpost-release` to reach them
+and the release signer ([The release signing keys](#the-release-signing-keys)).
+Scoping them there keeps the private key — which can mint write tokens for two
+public repos — reachable only from a workflow on `main` or a release tag that
+names `outpost-release`, rather than from every production deploy job.
 
-⚠️ The names must **not** start with `RONJA_`. `releaser_dev.yml` /
-`releaser_prod.yml` sweep every `RONJA_*` var and secret visible on the
-`production` environment into the deployed workload's container env — that
-prefix means *application config*. Named `RONJA_CLI_DEPLOY_APP_PRIVATE_KEY`
-this key was both shipped into the running production workload and, being a
-multi-line PEM, broke the sweep's line-based `$GITHUB_ENV` write and failed
-the entire backend deploy with `Invalid format '***'`. The sweep now uses the
-heredoc form so a multi-line value can no longer break it, but the naming rule
-stands on its own: a CI-only credential never takes the `RONJA_` prefix.
+The names do not start with `RONJA_`: that prefix means *application config*,
+and a CI-only credential never takes it.
 
 ⚠️ The two halves of that must move together. An environment secret read by a
 job with no `environment:` line resolves to the **empty string** rather than
@@ -1821,8 +2188,9 @@ perfectly well, so there is deliberately no `db list` / `db create` /
 `db env` and `db connect` are a different kind of thing again — see
 "psql and pg_dump" below.
 
-**Agents: ship a migration with `ronja propose`, not `push`.** Run it in the
-folder that holds `migrations/`. It applies nothing: it uploads the pending
+**Agents: ship a migration with `ronja propose`, not `push`.** Run it from the
+build's root, which holds `migrations/` and the folders that use it, so they
+go on one list. It applies nothing: it uploads the pending
 migrations as a change list, which you describe and send; the person whose
 sign-in this is sees the database and each migration's SQL in Ronja, and their
 **Approve and deploy** applies
@@ -2344,10 +2712,11 @@ why the third one exists:
 
   A data app's **Folder list**, `allowedFolders`, is a setting of its own:
   `[{"folder": "Uploads", "role": "upload"}]`, role `read` or `upload` for the
-  app's guests and `server` for its own code. Each `folder` names its Folder
-  as Ronja's naming rule reads it, in the stack's feature: its name there
-  (`"Uploads"`, `"Uploads/2026"`), a feature's address (`"Sales:/"`) or its
-  id, and is sent as written, so a name deploys to every stack. Absent leaves
+  app's guests and `server` for its own code. Each `folder` names a whole
+  Folder as Ronja's naming rule reads it, in the stack's feature: its name
+  there (`"Uploads"`), a feature's address (`"Sales:/"`) or its id; a path
+  inside a Folder (`"Uploads/2026"`) is refused, naming the Folder. It is sent
+  as written, so a name deploys to every stack. Absent leaves
   the app's list alone (an older `ronja`, which has no such key, keeps it);
   `[]` clears it; a list makes the app's give the same roles on the same
   Folders, compared as a set by the names a read gives, case folded. A read
@@ -3038,11 +3407,13 @@ Four behaviours are deliberate and easy to undo by accident:
   it behaves exactly as it did — including refusing, and including naming
   `--force`. It also makes no extra request: the version read is paid only by a
   folder that can record the answer. A **data app cloned from your own draft of
-  an app that has published versions** is the other folder with no pointer:
+  an app that has published versions, where an older server opened that
+  draft**, is the other folder with no pointer: such a draft's
   `data_apps.base_version_id` holds the live app's own id rather than a version
-  (unlike `workflows.base_version_id`), so which version that draft forked from
-  is not recorded anywhere the CLI can read. The clone says so and records
-  nothing, rather than an anchor that could never match.
+  (drafts opened now hold the version live at checkout, as
+  `workflows.base_version_id` does), so which version it forked from is not
+  recorded anywhere the CLI can read. The clone says so and records nothing,
+  rather than an anchor that could never match.
 - **`--write-live` on test, and no y/N prompt.** A draft checked out from a live
   workflow inherits its output tables, and a test run writes the live tables
   whatever the workflow's own parameters (a mode, a dry-run switch) say, so
@@ -3836,8 +4207,9 @@ be wrong:
   new run.
   Upgrading does not rewrite your Python. Convert the code in the same push:
   every table read through `tools.query`, keyless `tools.step`,
-  `tools.now()` / `tools.uuid()` / `tools.random()`, `tools.http` for outbound
-  calls, and an entrypoint ending in a bare name. `ronja wf push` validates
+  `tools.now()` / `tools.uuid()` / `tools.random()`, each outside call that
+  changes something in its own `@tools.step`, and an entrypoint ending in a bare
+  name. `ronja wf push` validates
   against the declared runtime, so the runtime-3 rules and the Durable
   advisories come back in the same command. Until the folder says `3`, a legacy
   workflow's changed code can be pushed to its draft but not test-run or
@@ -4010,10 +4382,11 @@ lock, and neither makes an overwrite impossible: they make it **explicit**.
 
 **`ronja app` has the first of them, not the second.** `PUT`/`DELETE
 /dataapp/:id/files/*path` now take the same optional `baseSha256`, so everything
-in the first bullet below is true of `app push` word for word. What a data app
-still has no equivalent of is `--overwrite-remote`: `POST /dataapp/:id/commit`
-carries no version confirmation, so `app publish` has nothing to deliberately
-commit over and simply reports the server's refusal.
+in the first bullet below is true of `app push` word for word. What `app
+publish` has no equivalent of is `--overwrite-remote`: Ronja refuses to publish
+a draft opened before the version now live (409 `published_since_draft`), and
+the way on is `app push --take-over` (see **Another person's publish**), which
+checks out a fresh draft.
 
 One thing about the data-app precondition has no workflow counterpart. Editing a
 LIVE app **auto-forks a draft** server-side, so the row a write lands on need not
@@ -4468,7 +4841,7 @@ place (the id never changes), and an abandoned first push leaves nothing behind.
 | `clone` | copies an app's files down into a new folder, `access` included. Prefers your open draft over live. Creates nothing server-side | — |
 | `status` | local changes, remote lifecycle/draft, whether the draft compiles, allowlist differences, drift, and how many updates Ronja recommends for the app. Read-only, works signed out for the local half | `--json` |
 | `fork` | copies one built-in kit file into the folder at the same path, so it shadows the kit's. Local only — changes nothing server-side, and never overwrites an existing file | `--json` |
-| `push` | ensures a draft, syncs allowlists then files, then compiles. A `"title"` renamed in the web app since this folder last agreed with it is refused, not reverted (see **Names are declared attributes**) | `--no-validate`, `--force` |
+| `push` | ensures a draft, syncs allowlists then files, then compiles. A `"title"` renamed in the web app since this folder last agreed with it is refused, not reverted (see **Names are declared attributes**); so is a version another person published since your last sync (see **Another person's publish**) | `--no-validate`, `--force`, `--take-over` |
 | `validate` | recompiles your draft and reports diagnostics | `--json` |
 | `test` | renders the draft in a headless browser and writes `report.json` + the frames into `.ronja/test/`; a report, never a verdict. A folder with no app (or `--scratch`) is sent as a test app first | `--route`, `--viewport`, `--timeout`, `--steps`, `--out-dir`, `--fail-on-errors`, `--scratch`, `--json` |
 | `publish` | commits the draft, or submits it for review. Refuses a draft that does not compile | `--no-request-review` |
@@ -4563,6 +4936,90 @@ different in another, both deliberately:
 skipped rather than silently dropped. A data app holds at most 100 files and
 5 MiB per file; both are checked locally so an oversized folder is refused
 before the first request rather than half-way through a sync.
+
+### Another person's publish
+
+`--force` overwrites your own changes: an edit in your own draft. It never
+undoes a change another person published since this folder last synced, and
+versions of your own excuse nothing. `app push` refuses that, with or without
+`--force`, naming them and what it would undo:
+
+```
+Tid & Attest was published by Kevin on 2026-11-29 (version data_app-dc64…), after this folder last synced (version data_app-cq1…). Pushing would undo their changes to:
+    App.tsx
+  To continue from their version: `ronja app pull`, re-apply your work, commit the pulled files with ronja.lock.json, push.
+  To replace their version with this folder on purpose: `ronja app push --take-over`, then `ronja app publish`.
+```
+
+The rule: refuse when the push would change a file, or a field it writes
+(the title, the description, server-side data only, the Folder list, each
+allowlist), that a version newer than this folder's last-seen version,
+published by someone other than you, changed against the version before it,
+and this folder's content there differs from the live app's. A path is this
+folder's own when that version holds exactly what this folder proposed in a
+change list (`.ronja/proposed.json`), so an agent editing again what its
+approved change list put live is not refused. A version whose changes this
+folder already holds is never in the way: a CI checkout that pulled a
+colleague's change passes whether or not it committed the lock.
+
+- **Last-seen.** The version `ronja.lock.json` records for the stack; else
+  `seenVersionID` in `.ronja/state.json`, which clone, a pull onto live, a push
+  whose check passed, a publish and `--take-over` write, and a discard keeps;
+  else, for a state file older than that field, the baseline's time or the
+  open draft's base. The lock wins, and a lock version older than the list
+  (the last 100 versions) counts every listed version as newer, so checking
+  out an older commit never reads a newer version as seen. With no record at
+  all every listed version counts; the refusal then names `ronja sync adopt
+  --stack <name>` for a folder with no stack.
+- **CI.** A version by someone else stays newer than a lock that does not
+  record it, so after a colleague publishes, every later edit of a path they
+  touched is refused until the pulled files are committed together with
+  `ronja.lock.json`. Running `--take-over` in a CI script every time is the
+  wrong fix: it replaces whatever anyone else published.
+- **Cost.** Asked on every push that would write. The versions list is read
+  anyway by a stack folder; a folder with no stack pays one read, only when
+  it writes. Version files are read only when someone else published since,
+  newest first, stopping at the first version in the way. A clean push makes
+  no extra request. Each row's `createdByCaller` says whether this credential
+  published it (for an API token, the token itself, so the minting person's
+  own web publishes count as someone else's to it), so the rule needs no `authentication/me`;
+  only a server older than that field is asked who is signed in instead.
+- **Ways on.** To continue from their version: `ronja app pull` in a folder
+  that can pull (an adopted one, committing the lock with the files), or
+  `ronja app clone <id> <new folder>` in one that cannot; either after `ronja
+  app discard` when your draft was opened before their version. Discarding is
+  safe: it keeps the last-seen version, so the next push is still refused.
+- With no draft of yours open, a stack folder decides it before the checkout,
+  so the refusal opens no draft. Any app push refused before its first write
+  discards a draft it checked out itself, so an `app publish` after the refusal
+  finds nothing to publish. When the push cannot read the files to tell its
+  checkout from an edit, it keeps the draft and the refusal says so, naming
+  `ronja app discard`.
+- `--take-over` proceeds as `--force` does, prints whose version it replaced,
+  and records it as seen; in a stack folder it says to commit
+  `ronja.lock.json` after `ronja app publish`, or the next checkout reads their
+  version as unseen. When your own open draft was opened before the live
+  version, it discards that draft and checks out a fresh one, saying so,
+  because Ronja refuses to publish a draft opened before the live version;
+  when that draft holds changes made outside this folder (in the web app or a
+  chat), it refuses instead and names `ronja app discard`. `ronja propose
+  --take-over` is the other take-over: it releases another folder's claim.
+- `--json` carries `refusal: "published_by_other"`, `publishedBy`,
+  `versionID` and `publishedAt`; `sync apply` reports the folder refused with
+  reason `published_by_other`. Under `sync apply` the way on is the same
+  commands run in the folder; when `ronja propose` plans (its preview asks the
+  same check), or a change list deploys (its runner sets
+  `RONJA_CHANGE_LIST_DEPLOY=1`, which words the refusal and decides nothing),
+  the refusal says the change list never overwrites a version published since:
+  pull, re-apply and propose again. A dry run's refused unit carries the
+  refusal itself as its `detail`, so a change list's failure names who
+  published. A change list's deploy that loses the race between its push and
+  its publish says the same.
+- `app publish` matches Ronja's 409 by its code, on the commit and on a
+  submission for review, and says "your draft was opened before version X
+  (published by Y on Z): `ronja app push --take-over` replaces it with this
+  folder; to continue from theirs: `ronja app discard`, then `ronja app pull`
+  …", with the same `--json` refusal.
 
 ### `app test` — render it and look at it
 
@@ -5628,8 +6085,8 @@ expression grammar, lengths and the per-table cap are the server's.
 **Three-state, like an automation file.** An absent `severity`, `description` or
 `enabled` is a field the file does not manage: a create takes the server's
 default (`warn`, empty, enabled) and an update never sends it. So a check
-silenced in the app is not re-enabled by a push of a file that does not say
-`enabled`, and that silence is not drift. A NEW entry that says
+silenced elsewhere (in a chat or over the API) is not re-enabled by a push of
+a file that does not say `enabled`, and that silence is not drift. A NEW entry that says
 `"enabled": false` is created silenced in the one POST (the create takes
 `enabled`), so it never runs live or alerts between a create and a silence.
 
@@ -5966,8 +6423,9 @@ are each a silent failure:
 
 **`allowedFolders`** is the automation's Folder list, `[{"folder": "Reports",
 "role": "add"}]`, role `read` (open its files) or `add` (save files into it).
-It follows an app's (see the settings above): each `folder` a name in the
-stack's feature, an address or an id, sent as written and resolved by Ronja
+It follows an app's (see the settings above): each `folder` a whole Folder,
+by its name in the stack's feature, an address or an id (a path inside a
+Folder, `"Inbox/2026"`, is refused, naming the Folder), sent as written and resolved by Ronja
 at save; absent keeps the automation's list, which is also all an older
 `ronja` sends; the push compares it with the row's exactly, as a set by the
 names a read gives (an entry `read` on a Folder the row lists for `add` is a
@@ -6646,7 +7104,7 @@ Two more move a tree between the two patterns — see "Server-side state:
 adopted folders":
 
 ```bash
-ronja sync adopt --stack prod [dir]     # give folders an id and claim their rows on the server (propose does it for a lone folder)
+ronja sync adopt --stack prod [dir]     # give folders an id and claim their rows on the server (propose does it for each new folder)
 ronja sync unmanage --stack prod [dir]  # release the claims; back to running off the lock
 ```
 
@@ -7674,25 +8132,55 @@ for an agent to deploy**, migrations included, and the verb it runs where
 proposes, describes and sends, the person approves in Ronja, and their click
 runs the deploy in Ronja, as them.
 
-**A new folder goes live in one command.** Proposing a lone folder that is
-not adopted, whose `ronja.json` names its feature on this instance (any folder
+**A new build goes live in one command.** Proposing a folder that is not
+adopted, whose `ronja.json` names its feature on this instance (any folder
 `ronja app init` or `ronja app clone` wrote, with or without `--stack`), sets
 it up first, once:
 
 1. where the folder has no stack, it names the folder's binding as one: the
    default stack name (`main` in the organization's default Space, the Space's
    name otherwise, as `sync stack add` picks it) or `--stack`;
-2. it adopts that folder alone, exactly as `ronja sync adopt --stack <name>`
-   does: a folder id written into `ronja.json`, and every row the folder
-   already deploys (a cloned app) claimed in Ronja, where the server refuses a
-   row another folder holds.
+2. it adopts that folder, exactly as `ronja sync adopt --stack <name>` does:
+   a folder id written into `ronja.json`, and every row the folder already
+   deploys (a cloned app) claimed in Ronja, where the server refuses a row
+   another folder holds.
 
-It prints both steps and that `ronja.json` changed (and `ronja.lock.json`,
+Propose a build once, from its root. Every new folder under the directory
+proposed (its apps, workflows and modules: not adopted, naming its feature
+here, its lock and binding recording no row but a draft it pushed itself) is
+set up that way, in path order, and the whole tree goes on **one** change list
+with its migrations, approved once. A new folder's setup writes only its own
+`ronja.json`: Ronja is sent nothing but reads before the upload, except
+recording that a folder holds a draft it pushed itself and never published
+(`wf push` or `module push` before the first propose). Such a folder is read
+first: each row it records must be a draft with no parent that was never
+published. Its draft is then claimed, as a lone folder's setup claims, after
+every other folder is set up. Every folder is checked first (its
+binding read, a feature named, its stack name decided for it alone, so
+`--stack` applies to each and a default never carries from one folder to the
+next), and the refusals come together before anything is written. The report
+names each folder set up: check each belongs to the build, since a stray new
+folder beside it is set up and listed too. A cloned folder in a tree, whose
+lock or binding records any other row in Ronja, or whose lock records the
+docs-sidecar or checks state of a deploy, is refused, naming `ronja propose
+<folder>`: setting it up writes those to Ronja at once, before anyone approves,
+so propose it on its own. A folder no command can check (a `ronja.json` that
+does not load, a folder inside another, a copy carrying another folder's id)
+is refused with them, before anything is written. A setup that stops part way
+(a claim Ronja refuses among them) names the folders already set up, which
+proposing again skips.
+
+It prints what it did and that `ronja.json` changed (and `ronja.lock.json`,
 where naming a cloned folder's stack moved its ids there), which on a laptop
-is an uncommitted edit to commit; in `--json` the report's `setup` says the same
-(`stack`, `featureID`, `stackAdded`, `folderID`, `claimed`), and the steps
-print on stderr. Then it plans and proposes as below. Nothing marks a cloned
-folder apart from an initialized one, so the rule reads only `ronja.json`.
+is an uncommitted edit to commit; in `--json` the report's `setup` says the
+same, as a list of one entry per folder (`folder`, `stack`, `featureID`,
+`stackAdded`, `folderID`, `claimed`), and the steps print on stderr. A refusal
+after a folder was set up still prints the report under `--json`, with status
+`refused` and that `setup` list, since those files changed. `refused` means
+propose got no list back: proposing again is safe, since a list of the same
+parts replaces an unsent one. Then it plans and
+proposes as below. Nothing marks a cloned folder apart from an initialized one,
+so the rule reads only `ronja.json`.
 
 **A clone of a row another folder holds: `--take-over`.** A row has one live
 claim, so setting up a clone of an app, workflow or module that another folder
@@ -7742,7 +8230,7 @@ already wrote the folder id). A folder whose lock records no head (cloned
 without `--stack`) is refused before anything is written, naming the clone
 that records one. With no holder, or with this folder already the holder,
 nothing is taken over. The setup names each folder taken over from
-(`setup.tookOverFrom`). Pipeline and automation folders are refused: a
+(`setup[0].tookOverFrom`). Pipeline and automation folders are refused: a
 one-file checkout cannot carry the folder's other addresses.
 
 **The displaced folder is refused, never silently stale.** Its lock still
@@ -7773,8 +8261,8 @@ way it does for `db migrate`, which a first migration on a new database
 needs. It takes exactly one migrations folder holding `.sql` files under the
 directory proposed, bound or not, and refuses zero or several, naming them. `propose` itself
 remembers nothing. It sends every folder under the directory named, so run it
-from the folder that holds `migrations/`, not from a repository root whose app
-folders are not adopted.
+from the build's root, which holds `migrations/` and the folders that use it,
+and they go on one list.
 
 What it does:
 
@@ -7791,11 +8279,13 @@ What it does:
    - a folder is **not adopted** (no folder id, or its stack is
      `"unmanaged"`) and propose did not set it up. The approved deploy runs on
      a copy whose lock never comes back, so only a folder whose ids Ronja
-     keeps is safe from creating its resources twice. The refusal names one
-     command per folder: in a tree, `ronja propose` in a folder with no stack
-     (proposed on its own, it sets itself up), `ronja sync adopt --stack
-     <name>` in one with a stack; for a lone folder whose `ronja.json` names
-     no feature here, `ronja sync stack add --feature <feature-id>`.
+     keeps is safe from creating its resources twice. The refusal names what
+     sets up each folder: `ronja propose <folder>` for a cloned folder in a
+     tree (proposed on its own, it sets itself up); `ronja sync adopt --stack
+     <name>` for one with a stack Ronja does not keep (a cloned folder's, or
+     an `"unmanaged"` one); for a folder whose `ronja.json` names no feature
+     here, `ronja sync stack add --feature <feature-id>`. In a tree they come
+     together, and no folder is set up.
    - any folder's verdict is not `applied`: the dry run's own reason and
      detail are printed, by folder. A change list has to plan cleanly. Each
      workflow, data app and module folder is planned **as the copy the deploy
@@ -8360,7 +8850,7 @@ does not build).
 ### Only a local command mints an id
 
 `init --stack <name>` (workflow, data app, pipeline, automation, module), `ronja
-sync adopt`, `ronja propose` setting up a lone folder (through the same adopt
+sync adopt`, `ronja propose` setting up a new folder (through the same adopt
 code; see "Asking for approval") and `ronja import feature`. Never `clone`, `push` or `sync apply` — an
 id minted on a CI runner and lost with its checkout would make the next run mint
 another and duplicate every row. `init` WITHOUT `--stack` mints nothing: that
@@ -9631,6 +10121,7 @@ These are load-bearing for the agent use case — please keep them true:
 
 ```
 cmd/ronja/           main package — its NAME is what makes the binary `ronja`
+cmd/ronja-outpost/   the outpost program, released beside ronja
 internal/commands/   cobra command tree (root, auth, context, env, api, query,
                      secret, stdin, bind, copy, sync_*, import*, pull*, managed*,
                      write_gate, address_deps, workflow_*)
@@ -9644,6 +10135,10 @@ internal/wfdir/      the synced folder: ronja.json, ronja.lock.json,
                      pipeline / module), and stacks in stack.go / lock.go
 internal/tablerefs/  the {{ ref('…') }} grammar: canonicalization to id form,
                      and the input list derived from it
+internal/outpost/    the ronja-outpost program (cmd/ronja-outpost): install,
+                     the supervisor and worker, sealed keys, the services,
+                     signed self-update (releasesign: the release message
+                     and its check, for packaging/sign-release.sh)
 internal/markers/    the marker families the alias layer reads, mirrored from
                      the server's patterns; writes.go is `{{ write() }}`, read
                      on its own, and both rewrite through one splice

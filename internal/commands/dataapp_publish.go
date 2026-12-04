@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -65,6 +67,12 @@ folder has local changes that are not in the draft.`,
 			}
 			result, err := runAppPublish(cmd.Context(), f, noRequestReview, false)
 			printManagedNotices(f.notices)
+			var refused publishedByOtherRefusal
+			if flagJSON && errors.As(err, &refused) {
+				if emitErr := emitJSON(refused.report(f)); emitErr != nil {
+					return emitErr
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -191,6 +199,9 @@ func runAppPublish(ctx context.Context, f *folder, noRequestReview, checkDraft b
 			fmt.Fprintf(os.Stderr, "  Note: could not read your role (%v) — trying to commit.\n", err)
 		} else if !commits {
 			review, err := client.RequestDataAppReview(ctx, draft.ID)
+			if stale, ok := api.AsPublishedSinceDraft(err); ok {
+				return nil, publishedSinceDraftRefusal(f, parent, stale)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("submit %s for review: %w", draft.ID, err)
 			}
@@ -242,11 +253,17 @@ func runAppPublish(ctx context.Context, f *folder, noRequestReview, checkDraft b
 	if err := draftChangedError(draft.ID, commitErr); err != nil {
 		return nil, err
 	}
+	if stale, ok := api.AsPublishedSinceDraft(commitErr); ok {
+		return nil, publishedSinceDraftRefusal(f, parent, stale)
+	}
 	if noRequestReview || firstPublish || api.StatusOf(commitErr) != 400 {
 		return nil, fmt.Errorf("commit %s: %w", draft.ID, commitErr)
 	}
 	fmt.Fprintf(os.Stderr, "  Note: the commit was refused (%v) — submitting the draft for review instead.\n", commitErr)
 	review, err := client.RequestDataAppReview(ctx, draft.ID)
+	if stale, ok := api.AsPublishedSinceDraft(err); ok {
+		return nil, publishedSinceDraftRefusal(f, parent, stale)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("commit %s was refused (%v), and submitting it for review failed too: %w",
 			draft.ID, commitErr, err)
@@ -255,6 +272,22 @@ func runAppPublish(ctx context.Context, f *folder, noRequestReview, checkDraft b
 	result.Detail = fmt.Sprintf("the commit was refused (%v), so the draft was submitted for review", commitErr)
 	result.Audience, result.Warnings = audienceAndWarnings(review)
 	return result, nil
+}
+
+// publishedSinceDraftRefusal is publish's answer to the server's refusal of a
+// draft opened before the version now live, typed as the push's refusal so
+// `sync apply` and --json report it as published_by_other. A change list's
+// deploy that lost the race between its push and its publish gets the change
+// list's words.
+func publishedSinceDraftRefusal(f *folder, app *api.DataApp, stale *api.PublishedSinceDraft) error {
+	at := stale.PublishedAt
+	other := otherPublish{App: cmp.Or(app.Name, f.Binding.DataAppID),
+		Version: api.DataApp{ID: stale.HeadVersionID, CreatedByName: cmp.Or(stale.PublishedBy, "someone"), CommittedAt: &at}, DraftBefore: true}
+	if os.Getenv(changeListDeployEnv) == "1" {
+		return changeListRefusal(&other)
+	}
+	return publishedByOtherRefusal{fmt.Errorf("your draft was opened before version %s (published by %s on %s): `%s push --take-over` replaces it with this folder; to continue from theirs: %s",
+		stale.HeadVersionID, other.publisher(), other.publishedOn(), f.Kind.Command, continueFromTheirs(f, true, "push")), other}
 }
 
 // audienceAndWarnings is the nil-safe read of the outcome's audience and
@@ -328,6 +361,16 @@ func resolveAppDraft(ctx context.Context, client *api.Client, f *folder, noun st
 // change has already happened, and failing the command afterwards would report
 // something that did happen as something that did not.
 func refreshAppBaselineFromLive(ctx context.Context, client *api.Client, f *folder, liveID string, anchor anchorPolicy) error {
+	// Read before the files, for the version this publish made, which the
+	// files then hold; a discard sees nothing new and keeps the one it had.
+	seen := ""
+	if anchor == anchorOnLive {
+		head, err := client.DataAppHeadVersionID(ctx, liveID)
+		if err != nil {
+			return fmt.Errorf("re-read the current version of %s: %w", liveID, err)
+		}
+		seen = head
+	}
 	live, err := client.GetDataApp(ctx, liveID)
 	if err != nil {
 		return fmt.Errorf("re-read %s: %w", liveID, err)
@@ -343,7 +386,9 @@ func refreshAppBaselineFromLive(ctx context.Context, client *api.Client, f *fold
 	if err := wfdir.CheckLocalPaths(appPathsOf(files), wfdir.DataAppKind); err != nil {
 		return fmt.Errorf("the files of %s cannot all be tracked locally: %w", liveID, err)
 	}
-	f.State.Set(f.Baseline(), baselineFromApp(f.Codec, live, files))
+	baseline := baselineFromApp(f.Codec, live, files)
+	baseline.SeenVersionID = seen
+	f.State.Set(f.Baseline(), baseline)
 	if err := wfdir.SaveState(f.Root, f.State); err != nil {
 		return fmt.Errorf("write the local baseline: %w", err)
 	}

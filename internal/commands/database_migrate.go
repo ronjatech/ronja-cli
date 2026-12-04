@@ -41,9 +41,8 @@ Both send the whole folder every time and let the database decide what is new;
 running push twice is safe, and the second run reports everything as skipped.
 
 Agents: ship with ` + "`ronja propose`" + `. It is the recommended way for an agent to
-apply migrations: run it in the folder that holds migrations/ (or name that
-folder: ronja propose db/crm), with the --database or --stack you would give
-push. The person this login belongs to approves it in Ronja, which then applies
+apply migrations: run it from the build's root, which holds migrations/ and
+the folders that use it, with the --database or --stack you would give push. The person this login belongs to approves it in Ronja, which then applies
 exactly the SQL they saw. push is for people and CI applying directly.
 
 The database is remembered per instance and organization after the first
@@ -143,8 +142,8 @@ Refuses the whole set if any migration has drifted, before anything runs. Run
 ` + "`status`" + ` first if you want to see what would happen.
 
 Agents: ship with ` + "`ronja propose`" + `, the recommended way for an agent, rather
-than push. Run it in the folder that holds migrations/, with the same
---database or --stack; the person this login belongs to approves it in Ronja,
+than push. Run it from the build's root, which holds migrations/ and the
+folders that use it, with the same --database or --stack; the person this login belongs to approves it in Ronja,
 which then applies exactly the SQL they saw.`,
 		Args: refusingRetiredEnv(&env, folderNoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -338,7 +337,7 @@ func migrateNextStep(opts migrateOpts) string {
 		propose = append(propose, shellArg(positional))
 		push = append(push, "--dir", shellArg(opts.dir))
 	}
-	return fmt.Sprintf("Recommended for agents: %s, then the step it names; the person this login belongs to approves the change list in Ronja, which then applies exactly the SQL it shows. To apply it yourself now: %s",
+	return fmt.Sprintf("Recommended for agents: %s, then the step it names; the person this login belongs to approves the change list in Ronja, which then applies exactly the SQL it shows. Propose from the directory that holds the rest of the build, so it goes on the same list. To apply it yourself now: %s",
 		strings.Join(propose, " "), strings.Join(push, " "))
 }
 

@@ -1158,6 +1158,8 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 		unknown(syncReasonUnanswered, "%s", err.Error())
 	case errors.As(err, new(draftOpenRefusal)):
 		refuse(syncReasonDraftOpen, "%s", err.Error())
+	case errors.As(err, new(publishedByOtherRefusal)):
+		refuse(syncReasonPublishedByOther, "%s", err.Error())
 	case err != nil:
 		// A push or publish that did not land is a DEFINITE negative: it was
 		// attempted and the server answered. Exit 1, beside the local refusals,
@@ -1207,6 +1209,10 @@ const (
 	// change list carries to its approval: `ronja propose` lets the proposer's
 	// own draft through, and the unit names it (syncApplyUnitReport.Draft).
 	syncReasonDraftOpen = "draft_open"
+	// syncReasonPublishedByOther — a data-app folder whose app another person
+	// published since its last sync (publishedByOtherRefusal). Its own reason,
+	// because the way on is that person's version, not this folder's files.
+	syncReasonPublishedByOther = "published_by_other"
 	// syncReasonWouldCreate — a creation unit with no row behind it. See
 	// syncApplyGate.
 	syncReasonWouldCreate = "would_create"
@@ -1432,8 +1438,12 @@ func describeAgainstLive(ctx context.Context, plan *plannedFolder) {
 	case c.refusal != nil:
 		// The apply's own refusal (its overwrite check, its title rule, or an
 		// unpublished module's rename), in the words the apply would use.
-		refuseUnit(&line.Units[0], syncReasonNotDeployed, "refused by apply before its first write — the folder's line says why")
-		line.Verdict, line.Reason, line.Detail = verdictRefused, syncReasonNotDeployed, c.refusal.Error()
+		reason := syncReasonNotDeployed
+		if errors.As(c.refusal, new(publishedByOtherRefusal)) {
+			reason = syncReasonPublishedByOther
+		}
+		refuseUnit(&line.Units[0], reason, c.refusal.Error())
+		line.Verdict, line.Reason, line.Detail = verdictRefused, reason, c.refusal.Error()
 		return
 	case c.held:
 		line.Units[0].Action = string(applyActionUnchanged)
