@@ -486,8 +486,11 @@ func (f *folder) adoptLiveVersion(ctx context.Context) (string, error) {
 		id, read = f.Binding.DataAppID, dataAppHeadReader(client)
 	case wfdir.KindModule:
 		id, read = f.Binding.ModuleID, moduleHeadReader(client)
-	default:
+	case wfdir.KindPipeline, wfdir.KindAutomation, wfdir.KindAgent:
+		// Many rows per folder, each with its own anchor: no folder head version.
 		return "", nil
+	default:
+		return "", fmt.Errorf("adopt has no arm for folder kind %q", f.Kind.Name)
 	}
 	if id == "" {
 		return "", nil

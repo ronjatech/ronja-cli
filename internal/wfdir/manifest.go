@@ -971,6 +971,9 @@ type Binding struct {
 	// entry costs is stated once, on LockAutomation.AutomationID. Read it before
 	// treating this map as recoverable bookkeeping.
 	Automations map[string]string `json:"automations,omitempty"`
+	// Agents is an AGENT folder's binding: a settings file's relative path →
+	// the Saved Agent it declares. Keyed exactly as Automations is.
+	Agents map[string]string `json:"agents,omitempty"`
 }
 
 // ErrMultiResourceBinding is returned by the single-id binding accessors for a
@@ -998,7 +1001,7 @@ func (b Binding) ResourceID(kind Kind) (string, error) {
 		return b.DataAppID, nil
 	case KindModule:
 		return b.ModuleID, nil
-	case KindPipeline, KindAutomation:
+	case KindPipeline, KindAutomation, KindAgent:
 		return "", fmt.Errorf("%s: %w", kind.Label, ErrMultiResourceBinding)
 	default:
 		return "", fmt.Errorf("unknown folder kind %q", kind.Name)
@@ -1020,7 +1023,7 @@ func (b Binding) WithResourceID(kind Kind, id string) (Binding, error) {
 	case KindModule:
 		b.ModuleID = id
 		return b, nil
-	case KindPipeline, KindAutomation:
+	case KindPipeline, KindAutomation, KindAgent:
 		return b, fmt.Errorf("%s: %w", kind.Label, ErrMultiResourceBinding)
 	default:
 		return b, fmt.Errorf("unknown folder kind %q", kind.Name)
@@ -1083,6 +1086,18 @@ func (b Binding) WithoutAutomation(path string) Binding {
 		automations[k] = v
 	}
 	b.Automations = automations
+	return b
+}
+
+// WithAgent returns a copy binding one settings file to one Agent id, copying
+// for WithAutomation's reason.
+func (b Binding) WithAgent(path, agentID string) Binding {
+	agents := make(map[string]string, len(b.Agents)+1)
+	for k, v := range b.Agents {
+		agents[k] = v
+	}
+	agents[path] = agentID
+	b.Agents = agents
 	return b
 }
 
@@ -1334,6 +1349,7 @@ var kindByName = map[string]Kind{
 	KindPipeline:   PipelineKind,
 	KindModule:     ModuleKind,
 	KindAutomation: AutomationKind,
+	KindAgent:      AgentKind,
 }
 
 // KindByName resolves a manifest's `kind` for a caller OUTSIDE this package —

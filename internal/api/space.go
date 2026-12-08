@@ -59,7 +59,7 @@ func (e *SpaceError) Error() string {
 	}
 	switch e.Kind {
 	case SpaceUnavailable:
-		return fmt.Sprintf("the person this credential signs in as cannot enter %s, or it no longer exists (%s answered HTTP %d %s). Ask an Admin to include them on the Space's page, or sign in as someone who can (`ronja login`). Nothing further was sent",
+		return fmt.Sprintf("the person this credential signs in as cannot enter %s, or it no longer exists (%s answered HTTP %d %s). Ask an Admin or the Space's admin to add them with Add people on Users & Access, while in that Space, or sign in as someone who can (`ronja login`). Nothing further was sent",
 			space, e.Instance, e.Status, e.Code)
 	case SpaceNotSelectable:
 		return fmt.Sprintf("this credential cannot act in %s: it is an organization API token, one from the API Tokens page not marked Personal token (%s answered HTTP %d %s). Sign in with `ronja login`, or use a personal access token. Nothing further was sent",

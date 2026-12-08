@@ -67,6 +67,11 @@ type Me struct {
 		PrivilegeLevel int    `json:"privilegeLevel"`
 	} `json:"role,omitempty"`
 	IsRonjaStaff bool `json:"isRonjaStaff"`
+	// Limits are the organization's. Zero is a limit the server did not send:
+	// it is older than the limit, or could not read it.
+	Limits struct {
+		DataAppFiles int `json:"dataAppFiles"`
+	} `json:"limits"`
 }
 
 // StartDevice opens a device-authorization flow. No authentication required.

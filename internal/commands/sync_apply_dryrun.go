@@ -3,7 +3,9 @@ package commands
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/ronjatech/ronja-cli/internal/api"
@@ -53,6 +55,9 @@ func comparePipelineUnits(ctx context.Context, plan *plannedFolder) {
 			metrics[file.Path] = file
 		}
 	}
+	// The copy `ronja propose` plans as has no .ronja/: its push visits every
+	// file, and records no draft.
+	copied := deployedAsCopy(ctx)
 	for i := range line.Units {
 		u := &line.Units[i]
 		if u.Action != string(applyActionUpdate) {
@@ -60,7 +65,12 @@ func comparePipelineUnits(ctx context.Context, plan *plannedFolder) {
 		}
 		prior := u.Detail
 		if content, ok := local[u.Path]; ok {
-			compareTableUnit(ctx, client, codec, store, u, content, changed[u.Path] || inst.Tables[u.Path].DraftID != "")
+			recorded := inst.Tables[u.Path].DraftID
+			visited := copied || changed[u.Path] || recorded != ""
+			if copied {
+				recorded = ""
+			}
+			compareTableUnit(ctx, client, codec, store, u, content, visited, recorded)
 		} else if file, ok := metrics[u.Path]; ok {
 			compareMetricUnit(ctx, client, store, u, file)
 		}
@@ -72,9 +82,10 @@ func comparePipelineUnits(ctx context.Context, plan *plannedFolder) {
 
 // compareTableUnit answers one .sql file. visited is whether the push would
 // look at it at all: a file unchanged since this checkout last pushed it, with
-// no staged draft, is skipped without a request.
+// no staged draft, is skipped without a request. recordedDraft is the draft
+// this checkout last pushed into.
 func compareTableUnit(ctx context.Context, client *api.Client, codec pipelineCodec, store liveHashes,
-	u *syncApplyUnitReport, content string, visited bool) {
+	u *syncApplyUnitReport, content string, visited bool, recordedDraft string) {
 	if !visited {
 		u.Action, u.Detail = string(applyActionUnchanged), "unchanged since this checkout last pushed it, so apply does not send it"
 		return
@@ -84,13 +95,24 @@ func compareTableUnit(ctx context.Context, client *api.Client, codec pipelineCod
 		u.Detail = fmt.Sprintf("not compared: your draft of %s could not be read (%v)", u.ID, err)
 		return
 	}
-	if draft != nil {
-		u.Detail = fmt.Sprintf("a draft of %s is open, and apply pushes into it and publishes it", u.ID)
-		return
-	}
 	live, err := client.GetTable(ctx, u.ID)
 	if err != nil {
 		u.Detail = fmt.Sprintf("not compared: %s could not be read (%v)", u.ID, err)
+		return
+	}
+	if draft != nil {
+		if drifted := liveDrift(codec, store, u.Path, content, live); len(drifted) > 0 {
+			refuseUnit(u, syncReasonNotDeployed, fmt.Sprintf("%s changed on the server since this folder last applied it, and apply refuses to overwrite it: %s",
+				u.ID, strings.Join(drifted, "; ")))
+			return
+		}
+		if draft.ID != recordedDraft && unrecordedDraftHolds(codec, store, u.Path, content, live, draft) {
+			d := tableDraftOf(draft)
+			refuseUnit(u, syncReasonDraftOpen, tableDraftOpenDetail(u.Path, d))
+			u.Draft = d
+			return
+		}
+		u.Detail = fmt.Sprintf("a draft of %s is open, and apply pushes into it and publishes it", u.ID)
 		return
 	}
 	if tableHeldLive(codec, store, u.Path, content, live, nil) {
@@ -101,6 +123,42 @@ func compareTableUnit(ctx context.Context, client *api.Client, codec pipelineCod
 	if docs, _ := tabledocs.ParseHeader(content); !docs.Empty() && docsLanded(docs, live) && !docsHeldExactly(docs, live) {
 		u.Detail += unmeasuredColumnsNote
 	}
+}
+
+// unrecordedDraftHolds reports that a draft this checkout never wrote holds SQL
+// or a name neither live nor the file holds: the push's own leg (b) against
+// live and the draft half of its name leg, asked once liveDrift found live
+// unmoved.
+func unrecordedDraftHolds(codec pipelineCodec, store liveHashes, path, content string, live, draft *api.Table) bool {
+	declared, _ := tabledocs.ParseName(content)
+	if draftNameDrift(store, path, declared, live, draft) != "" {
+		return true
+	}
+	liveCode, unresolved := codec.canonicalDisk(content, live)
+	if unresolved {
+		return false
+	}
+	return driftReason(codec, content, "your draft", draft, wfdir.HashString(liveCode)) != ""
+}
+
+// liveDrift is what the push's legs against the live table refuse: its SQL
+// (leg (a)), its documentation (leg (c)) and the live half of its name leg
+// (d). A draft is all that stops apply only when these are clean. The draft
+// half of the name leg stays out: the deploy discards the draft before it
+// pushes.
+func liveDrift(codec pipelineCodec, store liveHashes, path, content string, live *api.Table) []string {
+	var drifted []string
+	if reason := driftReason(codec, content, "the live table", live, store.get(path)); reason != "" {
+		drifted = append(drifted, reason)
+	}
+	if docs, _ := tabledocs.ParseHeader(content); !docs.Empty() && !docsLanded(docs, live) {
+		if reason := docsDriftReason("the live table", live, store.getMeta(path)); reason != "" {
+			drifted = append(drifted, reason)
+		}
+	}
+	declared, _ := tabledocs.ParseName(content)
+	_, names := tableNameLeg(store, path, declared, live, nil)
+	return append(drifted, names...)
 }
 
 // unmeasuredColumnsNote is why a documented file can never come out unchanged:
@@ -254,6 +312,105 @@ func compareAutomationUnits(ctx context.Context, plan *plannedFolder) {
 	}
 }
 
+// compareAgentUnits reads each Agent an update or adopt unit names and says
+// what apply would do with it, and refuses what the dry run and propose cannot
+// promise: a file whose references or prompt no run of this stack resolves, a
+// change the caller cannot take live, and one nothing can say whether they
+// can. A create is refused when nothing can say whether the caller may create
+// it here (the plan refuses one the server would).
+func compareAgentUnits(ctx context.Context, plan *plannedFolder) {
+	line, f := &plan.line, plan.f
+	ap, err := readAgentPlan(f, "compared")
+	if err != nil {
+		return
+	}
+	client := f.client()
+	for i := range line.Units {
+		u := &line.Units[i]
+		file := ap.parsed[u.Path]
+		switch u.Action {
+		case string(applyActionCreate):
+			if f.managed != nil && f.managed.canWrite == nil {
+				refuseUnit(u, syncReasonCannotTell, "this Ronja did not say whether you may write the feature, which creating an Agent from a folder needs — nothing can tell whether the apply would land it. Update Ronja, or have an Admin apply it")
+				continue
+			}
+			if file == nil {
+				continue
+			}
+			_, err := resolveAgentFile(f, file)
+			if refusal := agentRefusal(err); refusal != "" {
+				refuseUnit(u, syncReasonNotDeployed, refusal)
+			}
+			continue
+		case string(applyActionUpdate), string(applyActionAdopt):
+			// An adopt writes exactly what an update does, so it is compared
+			// and decided as one.
+		default:
+			continue
+		}
+		prior := u.Detail
+		if file == nil {
+			continue
+		}
+		wire, err := resolveAgentFile(f, file)
+		if refusal := agentRefusal(err); refusal != "" {
+			refuseUnit(u, syncReasonNotDeployed, refusal)
+			continue
+		}
+		row, rerr := client.GetAgent(ctx, u.ID)
+		if rerr != nil {
+			u.Detail = fmt.Sprintf("not compared: Agent %s could not be read (%v)", u.ID, rerr)
+			keepPriorDetail(u, prior)
+			continue
+		}
+		changed, _ := agentDelta(file, wire, row)
+		var pending *agentResolveError
+		// A pending reference names a row that does not exist yet, which the
+		// live Agent cannot hold.
+		if errors.As(err, &pending) && pending.referencesPending && !slices.Contains(changed, "references") {
+			changed = append(changed, "references")
+		}
+		_, seen := f.Lock.AgentSeen(f.Stack, u.Path)
+		switch {
+		case len(changed) == 0:
+			u.Action, u.Detail = string(applyActionUnchanged), "the live Agent already holds this file"
+		case seen == "":
+			refuseUnit(u, syncReasonNoDriftAnchor, fmt.Sprintf("no drift anchor for Agent %s, and it differs from the file in %s: `ronja sync pull`, or bring the files in line with it", u.ID, strings.Join(changed, ", ")))
+			continue
+		case seen != row.Stamp():
+			again := "applying"
+			if planningProposal {
+				again = "proposing"
+			}
+			refuseUnit(u, syncReasonNotDeployed, "this Agent changed in Ronja since this folder last applied it: commit your change, `ronja sync pull`, then check `git diff` before "+again+" again")
+			continue
+		case row.CanDecideChange == nil:
+			refuseUnit(u, syncReasonCannotTell, fmt.Sprintf("Ronja could not say whether your change to Agent %s would go live (it differs in %s), so nothing can promise this unit. %s", u.ID, strings.Join(changed, ", "), agentDecideDetail))
+			continue
+		case !*row.CanDecideChange:
+			refuseUnit(u, syncReasonNeedsDecision, fmt.Sprintf("your change to Agent %s (%s) would not go live: someone else must decide it. %s", u.ID, strings.Join(changed, ", "), agentDecideDetail))
+			continue
+		default:
+			u.Detail = "the live Agent differs from this file in " + strings.Join(changed, ", ")
+		}
+		keepPriorDetail(u, prior)
+	}
+}
+
+// agentRefusal is what of resolveAgentFile's error no run of this stack
+// resolves, as the apply would refuse it; "" for none, or for an error whose
+// every reference is to a row this run creates first.
+func agentRefusal(err error) string {
+	var failed *agentResolveError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &failed):
+		return failed.refusal()
+	}
+	return err.Error()
+}
+
 // refuseUnit marks a unit the apply would refuse, on the push's own terms, so
 // the dry run says so (refuseCompared) rather than calling it an update.
 func refuseUnit(u *syncApplyUnitReport, reason, detail string) {
@@ -336,7 +493,7 @@ func describeCompared(kind wfdir.Kind, units []syncApplyUnitReport, claims int) 
 		files++
 	}
 	verb := "push and publish"
-	if kind.Name == wfdir.KindAutomation {
+	if kind.Name == wfdir.KindAutomation || kind.Name == wfdir.KindAgent {
 		verb = "write"
 	}
 	var records []string
@@ -349,7 +506,7 @@ func describeCompared(kind wfdir.Kind, units []syncApplyUnitReport, claims int) 
 	records = append(records, claimsRecorded(claims)...)
 	if changing+creates == 0 {
 		nothing := "push or publish"
-		if kind.Name == wfdir.KindAutomation {
+		if kind.Name == wfdir.KindAutomation || kind.Name == wfdir.KindAgent {
 			nothing = verb
 		}
 		out := fmt.Sprintf("nothing to %s: the live rows already hold this folder", nothing)

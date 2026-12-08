@@ -3,6 +3,7 @@ package commands
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -48,6 +49,10 @@ type liveCompared struct {
 	// settings names each setting a push would change on the live row, as a
 	// card shows it; asked only of a live workflow or data app.
 	settings []string
+	// appFiles is, for a data app, the files of the row a deploy writes to, by
+	// path: the draft's, or live's where the draft has to be discarded first.
+	// Set only when the push's overwrite check was asked.
+	appFiles map[string]string
 }
 
 // openDraft is an open draft of a bound row, as a draft_open refusal names it.
@@ -59,6 +64,33 @@ type openDraft struct {
 	// workflow or data-app draft, which is always the caller's own.
 	DrafterUserID string `json:"drafterUserID,omitempty"`
 	UpdatedBy     string `json:"updatedBy,omitempty"`
+	// ContentSHA256 is a table draft's SQL, name and description as its draft
+	// route answers them, fingerprinted (tableDraftFingerprint): what the
+	// deploy holds the draft to, since a build moves UpdatedAt without touching
+	// any of them. Empty for every other kind.
+	ContentSHA256 string `json:"contentSHA256,omitempty"`
+}
+
+// tableDraftOf is a table draft as a draft_open unit names it.
+func tableDraftOf(d *api.Table) *openDraft {
+	return &openDraft{ID: d.ID, UpdatedAt: d.UpdatedAt, ContentSHA256: tableDraftFingerprint(d.Code, d.Name, d.Description)}
+}
+
+// tableDraftFingerprint is a table draft's ContentSHA256: what a person or an
+// agent edits on it (its SQL, name and description), and nothing a build
+// writes to a named draft. The deploy computes it from the same route's answer, so the two
+// modules' golden tests pin one vector; the version prefix lets the deploy
+// tell a plan fingerprinted another way from a draft that changed.
+func tableDraftFingerprint(code, name, description string) string {
+	b, _ := json.Marshal([]string{code, name, description})
+	return "v1:" + wfdir.Hash(b)
+}
+
+// tableDraftOpenDetail is a draft_open table unit's sentence, the dry run's
+// and the apply's.
+func tableDraftOpenDetail(path string, d *openDraft) string {
+	return fmt.Sprintf("draft %s is open, last edited %s, and holds SQL or a name that is neither the live table's nor this file's, which this folder did not write: discard it (`ronja pipeline discard %s`) and apply again",
+		d.ID, d.UpdatedAt.UTC().Format(time.RFC3339), path)
 }
 
 // draftOpen reports that a comparison's refusal is the push's draft_open one.
@@ -215,9 +247,13 @@ func compareAppLive(ctx context.Context, f *folder, client *api.Client, local ma
 			}
 		}
 	}
-	_, c.refusal = checkAppDrift(f, target, appContentByPath(f.Codec, files), hashAppFiles(f.baselineCodec(), files), local, false, head,
+	c.appFiles = appContentByPath(f.Codec, files)
+	_, c.refusal = checkAppDrift(f, target, c.appFiles, hashAppFiles(f.baselineCodec(), files), local, false, head,
 		driftAsk{draft: c.draft != nil, apply: true})
 	c.refusal = beyondDraftOpen(f, row, c.refusal)
+	if c.draftOpen() {
+		c.appFiles = appContentByPath(f.Codec, liveRaw)
+	}
 	if c.refusal == nil {
 		c.refusal = titleRefusal(f, "data app", &titledRow{ID: row.ID, Title: row.Name},
 			titledRow{ID: target.ID, Title: target.Name, Live: target == row && c.live}, vouches)
@@ -308,8 +344,8 @@ func liveHoldsFolder(ctx context.Context, f *folder) (bool, error) {
 }
 
 // compareWithLive is liveHoldsFolder, and with guard the push's own overwrite
-// check and title rule asked as `sync apply`'s push asks them, so a dry run
-// refuses exactly what the apply would.
+// check, title rule and, for a data app, limit on files, asked as `sync
+// apply`'s push asks them, so a dry run refuses exactly what the apply would.
 //
 // Under `ronja propose` (deployedAsCopy) a folder with a local baseline is
 // asked twice: as itself, since a deploy of the copy would overwrite what this
@@ -324,10 +360,18 @@ func compareWithLive(ctx context.Context, f *folder, guard bool) (liveCompared, 
 	}
 	ask := liveAsk{guard: guard, asPush: true}
 	c, err := compareLive(ctx, f, local, ask)
-	if err != nil || c.held || !guard || c.refusal != nil || !deployedAsCopy(ctx) || f.State.For(f.Baseline()) == nil {
+	if err != nil || c.held || !guard {
 		return c, err
 	}
-	return compareLive(ctx, f.withoutLocalBaseline(), local, ask)
+	if c.refusal == nil && deployedAsCopy(ctx) && f.State.For(f.Baseline()) != nil {
+		if c, err = compareLive(ctx, f.withoutLocalBaseline(), local, ask); err != nil {
+			return c, err
+		}
+	}
+	if c.appFiles != nil && (c.refusal == nil || c.draftOpen()) {
+		c.refusal = cmp.Or(refuseAppFilesOverLimit(ctx, f, c.appFiles, local), c.refusal)
+	}
+	return c, nil
 }
 
 // withoutLocalBaseline is f as a copy of its files would open: no .ronja/,

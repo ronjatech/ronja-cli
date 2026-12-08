@@ -10,8 +10,8 @@ import (
 )
 
 // syncReasonNameTaken — `sync apply --allow-create` would create a workflow,
-// data app, module or automation beside a live one of the same kind and name
-// in the same feature. Machine contract: add, never rename.
+// data app, module, automation or Agent beside a live one of the same kind
+// and name in the same feature. Machine contract: add, never rename.
 const syncReasonNameTaken = "name_taken"
 
 // nameTakenRefusal refuses a create under --allow-create that would twin a
@@ -56,6 +56,23 @@ func nameTakenRefusal(ctx context.Context, f *folder, files map[string]string, d
 			}
 			creates = append(creates, wanted{kind: api.RefKindAutomation, name: strings.TrimSpace(name), path: d.Path})
 		}
+	case wfdir.KindAgent:
+		folder, _, err := readAgentFolder(f.Root)
+		if err != nil {
+			return "", ""
+		}
+		parsed, _ := folder.parse()
+		for _, d := range decisions {
+			file := parsed[d.Path]
+			if !d.Creates() || file == nil {
+				continue
+			}
+			name := agentNameFor(d.Path)
+			if file.Name != nil {
+				name = *file.Name
+			}
+			creates = append(creates, wanted{kind: api.RefKindAgent, name: strings.TrimSpace(name), path: d.Path})
+		}
 	}
 	if len(creates) == 0 || f.Binding.FeatureID == "" {
 		return "", ""
@@ -76,7 +93,7 @@ func nameTakenRefusal(ctx context.Context, f *folder, files map[string]string, d
 			if res.Kind != want.kind || strings.TrimSpace(res.Name) != want.name {
 				continue
 			}
-			what := map[string]string{api.RefKindWorkflow: "a workflow", api.RefKindDataApp: "an app", api.RefKindModule: "a module", api.RefKindAutomation: "an automation"}[want.kind]
+			what := map[string]string{api.RefKindWorkflow: "a workflow", api.RefKindDataApp: "an app", api.RefKindModule: "a module", api.RefKindAutomation: "an automation", api.RefKindAgent: "an Agent"}[want.kind]
 			where := ""
 			if want.path != "" {
 				where = want.path + ": "
@@ -97,6 +114,8 @@ func adoptKey(kind, path, id string) string {
 		return fmt.Sprintf(`"dataAppID": %q`, id)
 	case api.RefKindModule:
 		return fmt.Sprintf(`"moduleID": %q`, id)
+	case api.RefKindAgent:
+		return fmt.Sprintf(`"agents": {%q: {"agentID": %q}}`, path, id)
 	}
 	return fmt.Sprintf(`"automations": {%q: {"automationID": %q}}`, path, id)
 }

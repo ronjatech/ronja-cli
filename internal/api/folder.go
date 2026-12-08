@@ -10,8 +10,8 @@ type Folder struct {
 	FeatureID string `json:"featureID,omitempty"`
 }
 
-// CreateFeatureFolder creates the Folder name in featureID, in an organization
-// whose files are in Folders (backend/api/v2/filesystem/handler.go, POST
+// CreateFeatureFolder creates the Folder name in featureID
+// (backend/api/v2/filesystem/handler.go, POST
 // /filesystem/folders with featureID and no parentID). It takes what creating
 // a table in the feature takes, and a name the feature already holds,
 // case-insensitively, is a 409.

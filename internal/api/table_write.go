@@ -337,9 +337,10 @@ func (c *Client) CheckoutTable(ctx context.Context, id string) (*Table, error) {
 //   - It syncs EXACTLY the row named. It does not mint a draft, so the id
 //     passed here decides whether the live table or the draft is
 //     materialized.
-//   - The 200 means ACCEPTED, not started successfully. Every failure — down to
-//     syncing a table with no code at all — is reported on the ROW, never in
-//     this response. WaitForTableBuild is the other half of this call.
+//   - The 200 means the table is BUILDING, not that the build succeeded. Every
+//     failure — down to syncing a table with no code at all — is reported on
+//     the ROW, never in this response. WaitForTableBuild is the other half of
+//     this call.
 //
 // A sync does not mint a draft, so what cascades is decided by the id: syncing
 // the live table rebuilds its dependents, syncing a draft rebuilds nothing

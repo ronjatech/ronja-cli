@@ -137,11 +137,17 @@ type fakeManaged struct {
 	// noManagedBy makes every single-row GET answer without `managedBy`, the
 	// way an instance older than the `managedBy` field does.
 	noManagedBy bool
+	// noKinds and noCanWrite make GET /managed answer without `kinds` or
+	// `canWrite`, the way an instance older than either does.
+	noKinds, noCanWrite bool
 	// failFolderRereads makes every GET /managed of a folder answer 500 after
 	// the first for that folder id: a server fault after adopt's probe.
 	failFolderRereads bool
 	folderReads       map[string]int
 }
+
+// fakeManagedKinds is GET /managed's `kinds` (rmanaged's kinds).
+var fakeManagedKinds = []string{"table", "metric", "workflow", "dataapp", "module", "automation", "agent"}
 
 // fakeFolderAnchor is one managed_folders row (rdb.ManagedFolder).
 type fakeFolderAnchor struct {
@@ -233,7 +239,7 @@ func validateFakeAddress(kind, addr string) string {
 			return fmt.Sprintf("address must be empty for a %s", kind)
 		}
 		return ""
-	case "table", "metric", "automation":
+	case "table", "metric", "automation", "agent":
 	default:
 		return fmt.Sprintf("unknown resourceKind %q", kind)
 	}
@@ -261,6 +267,10 @@ func validateFakeAddress(kind, addr string) string {
 		if !strings.HasSuffix(addr, ".json") {
 			return fmt.Sprintf("an automation's address is its .json file's path; %q does not end in .json", addr)
 		}
+	case "agent":
+		if !strings.HasSuffix(addr, ".json") || strings.HasPrefix(addr, "metrics/") {
+			return fmt.Sprintf("an Agent's address is its .json file's path; got %q", addr)
+		}
 	}
 	return ""
 }
@@ -272,6 +282,8 @@ func fakeKindScope(kind string) string {
 		return "analytics"
 	case "table", "metric":
 		return "data"
+	case "agent":
+		return "agents"
 	}
 	return "automation"
 }
@@ -685,6 +697,12 @@ func (m *fakeManaged) serveList(w http.ResponseWriter, r *http.Request) {
 		views = append(views, m.view(c))
 	}
 	body := map[string]any{"claims": views}
+	if !m.noKinds {
+		body["kinds"] = fakeManagedKinds
+	}
+	if !m.noCanWrite {
+		body["canWrite"] = !m.readOnlyFeatures[feature]
+	}
 	// With a folder, its anchor rides on the same answer (handler.go).
 	if folder != "" {
 		body["folder"] = m.folderView(feature, folder, m.folders[fakeFolderKey(feature, folder)])

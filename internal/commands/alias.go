@@ -246,7 +246,7 @@ func (f *folder) unrecordedRebind(drift *wfdir.Diff, remote map[string]string) [
 // holds the folder — then re-point it.
 func reboundWayPast(f *folder) string {
 	record := f.Kind.Command + " pull"
-	if !f.adoptedHere() {
+	if !f.adoptedHere() && kindHasOwnVerbs(f.Kind) {
 		record = f.Kind.Command + " push"
 	}
 	return fmt.Sprintf("put the binding back in ronja.json, run `%s`, then re-point it", record)
@@ -1492,8 +1492,11 @@ func (f *folder) aliasReport() (aliasReport, error) {
 // automation it creates carries — and it goes through automationNameFor for the
 // same reason: that is what the create actually names the row.
 //
-// Workflows and data apps claim no local names at all, so nothing there can
-// shadow a declaration.
+// Workflows, data apps and modules claim no local names at all, so nothing
+// there can shadow a declaration.
+//
+// It panics on a kind with no arm: every folder kind reaches it on its first
+// push or check, and TestFolderStemsHasAnArmForEveryKind walks AllKinds.
 func folderStems(kind wfdir.Kind, files map[string]string) []string {
 	var name func(string) string
 	switch kind.Name {
@@ -1501,8 +1504,14 @@ func folderStems(kind wfdir.Kind, files map[string]string) []string {
 		name = tableNameFor
 	case wfdir.KindAutomation:
 		name = automationNameFor
-	default:
+	case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule:
 		return nil
+	case wfdir.KindAgent:
+		// An Agent names a sibling by its path ("x.json"), never by a bare
+		// stem, so no file name can shadow a declared alias.
+		return nil
+	default:
+		panic(fmt.Sprintf("folderStems has no arm for folder kind %q", kind.Name))
 	}
 	out := make([]string, 0, len(files))
 	for _, path := range sortedPaths(files) {
@@ -1537,6 +1546,9 @@ func folderFieldRefs(kind wfdir.Kind, root string, files map[string]string) []fi
 		// and every dependency declared for one would otherwise be reported as
 		// dead config on every push, status and `sync check`.
 		return append(tableDocsFieldRefs(root), metricFieldRefs(root)...)
+	}
+	if kind.Name == wfdir.KindAgent {
+		return agentFieldRefs(root)
 	}
 	if kind.Name != wfdir.KindAutomation {
 		return nil

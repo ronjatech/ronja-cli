@@ -73,6 +73,9 @@ type fakeAppInstance struct {
 	// failMe answers the organization lookup with a status instead of an
 	// identity; 0 is off. See the field of the same name on fakeInstance.
 	failMe int
+	// dataAppFiles is limits.dataAppFiles in the organization lookup; 0 sends
+	// no limits, as an instance older than them.
+	dataAppFiles int
 	// meUserID is the user the organization lookup answers; empty is
 	// fakePrincipal.
 	meUserID string
@@ -422,11 +425,15 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"no"}`, f.failMe)
 			return
 		}
-		writeJSON(w, map[string]any{
+		body := map[string]any{
 			"user":   map[string]any{"id": cmp.Or(f.meUserID, fakePrincipal), "email": "dev@example.com"},
 			"role":   map[string]any{"name": "user", "privilegeLevel": f.privilegeLevel},
 			"tenant": map[string]any{"id": testTenantID, "name": "Test Org"},
-		})
+		}
+		if f.dataAppFiles != 0 {
+			body["limits"] = map[string]any{"dataAppFiles": f.dataAppFiles}
+		}
+		writeJSON(w, body)
 		return
 	}
 	// The two legs of a preview frame fetch. BOTH must be matched before the

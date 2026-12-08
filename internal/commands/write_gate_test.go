@@ -59,7 +59,7 @@ func TestWriteGateRules(t *testing.T) {
 	}
 	folderAt := func(p string) api.ValidateWriteTarget {
 		return api.ValidateWriteTarget{Position: api.WritePositionFolderLiteral, TargetKind: api.WriteTargetFolder,
-			Path: "main.py", Line: 9, Call: "saveFile", Arg: p, TargetPath: p}
+			Path: "main.py", Line: 9, Call: "saveFile", Arg: p, TargetPath: p, TargetID: "fld-exports", TargetFeatureID: "collection-finance"}
 	}
 	cases := []struct {
 		name    string
@@ -80,7 +80,7 @@ func TestWriteGateRules(t *testing.T) {
 		{"a codex in another feature", codex("cdx-fin", "collection-finance", true), true},
 		{"an unreadable codex", codex("cdx-hidden", "", false), true},
 		{"a folder bound here (spelled differently)", folderAt("/exports/dev"), false},
-		{"a folder bound nowhere", folderAt("/exports/main"), true},
+		{"another feature's Folder bound nowhere", folderAt("/exports/main"), true},
 		{"a target kind this build does not know", api.ValidateWriteTarget{TargetKind: "mailbox", Arg: "mailbox-x", Path: "main.py", Line: 1}, true},
 	}
 	auth := gateFolder().writeAuthorityOf()
@@ -260,29 +260,6 @@ func TestWriteGateRefusesAnOutputBoundToAnotherFeature(t *testing.T) {
 	f.resetRequests()
 	out, err := runCLI(t, root, "wf", "push")
 	assertGateRefused(t, f, out, err, "main.py:5 writes the table table-budget", financeFeature)
-}
-
-// TestWriteGateFolderWrites: a folder write scope is admitted only by a folder
-// write source bound in this stack.
-func TestWriteGateFolderWrites(t *testing.T) {
-	f, dir := gatedTree(t)
-	root := filepath.Join(dir, "workflows/sales-report")
-	appendLine(t, filepath.Join(root, "main.py"), `tools.saveFile(b, "x.csv", folder="/exports/daily")`)
-	f.resetRequests()
-	out, err := runCLI(t, root, "wf", "push")
-	assertGateRefused(t, f, out, err, "main.py:7 (tools.saveFile) writes into the folder /exports/daily", `"kind": "folder"`)
-
-	m := loadAnyManifest(t, root)
-	m.Dependencies["exports"] = wfdir.Dependency{Kind: markers.KindFolder, Write: true}
-	st := m.Stacks["main"]
-	st.Bind["exports"] = "/exports//daily/"
-	m.Stacks["main"] = st
-	if err := wfdir.SaveManifest(root, m); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := runCLI(t, root, "wf", "push"); err != nil {
-		t.Fatalf("a folder write bound in this stack was refused: %v\n%s", err, out)
-	}
 }
 
 // TestWriteGateCodexWrites: a codex marker is a write (a run may upsert and

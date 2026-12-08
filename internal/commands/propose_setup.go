@@ -476,7 +476,7 @@ func takesOver(kind wfdir.Kind) bool {
 // row's.
 func takeOverPrecheck(f *folder) error {
 	if !takesOver(f.Kind) {
-		return fmt.Errorf("--take-over is for an app, workflow or module folder: a %s folder holds other rows a takeover cannot carry", f.Kind.Label)
+		return fmt.Errorf("--take-over is for an app, workflow or module folder: %s folder holds other rows a takeover cannot carry", f.Kind.LabelWithArticle())
 	}
 	if f.headVersion() != "" {
 		return nil

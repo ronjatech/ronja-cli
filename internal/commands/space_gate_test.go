@@ -138,37 +138,6 @@ func TestSpaceRuleRefusesAPlainWorkflowDependencyBoundIntoAnotherSpace(t *testin
 	}
 }
 
-// A folder write scope lands in the default Space whatever the stack's Space,
-// so a stack outside it may not write one; a stack in it may.
-func TestSpaceRuleRefusesFolderWritesOutsideTheDefaultSpace(t *testing.T) {
-	for _, mode := range spaceGateModes {
-		t.Run(mode, func(t *testing.T) {
-			f, dir := spacedTree(t)
-			root := filepath.Join(dir, "workflows/sales-report")
-			asSpaceStack(t, root, mode, nil)
-			appendLine(t, filepath.Join(root, "main.py"), `tools.saveFile(b, "x.csv", folder="/exports/daily")`)
-			f.resetRequests()
-			out, err := runCLI(t, root, "wf", "push")
-			assertSpaceRefused(t, f, out, err, "main.py:7 (tools.saveFile) writes into the folder /exports/daily",
-				"a run's file writes land in the organization's default Space, not in Space Dev", "write a table in the stack's own feature instead")
-
-			for _, feature := range []string{importFeature, financeFeature} {
-				f.featureSpace[feature] = "space-main"
-			}
-			m := loadAnyManifest(t, root)
-			st := m.Stacks["main"]
-			st.SpaceID, st.Space = "space-main", "Main"
-			m.Stacks["main"] = st
-			if err := wfdir.SaveManifest(root, m); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := runCLI(t, root, "wf", "push"); err != nil {
-				t.Fatalf("a stack in the default Space was refused a folder write: %v\n%s", err, out)
-			}
-		})
-	}
-}
-
 func TestSpaceRuleRefusesAnAppCodexInAnotherSpace(t *testing.T) {
 	for _, mode := range spaceGateModes {
 		t.Run(mode, func(t *testing.T) {
@@ -404,15 +373,14 @@ func TestSyncCheckJSONCountsARefusedFolder(t *testing.T) {
 	}
 }
 
-// In an organization whose files are in Folders a Folder belongs to its
-// feature, so a stack outside the default Space may save into a Folder of its
-// own feature, and one in a feature of another Space is refused like any row
+// A Folder belongs to its feature, so a stack outside the default Space may
+// save into a Folder of its own feature, and one in a feature of another Space is refused like any row
 // there.
 func TestSpaceRulePlacesAFolderByItsFeature(t *testing.T) {
 	for _, mode := range spaceGateModes {
 		t.Run(mode, func(t *testing.T) {
 			f, dir := spacedTree(t)
-			f.wf.movedFolders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature},
+			f.wf.folders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature},
 				{ID: "fld-main", Name: "Main exports", FeatureID: mainSpaceFeature}}
 			root := filepath.Join(dir, "workflows/sales-report")
 			asSpaceStack(t, root, mode, nil)

@@ -69,6 +69,8 @@ type fakeInstance struct {
 	// unset. `context` keys a 403 on the server's WORDS (a scope verdict
 	// against a dead credential), so the message is stageable.
 	failMeMessage string
+	// dataAppFiles is as on fakeAppInstance.
+	dataAppFiles int
 	// noTenant answers the lookup successfully, for a user who belongs to no
 	// organization at all. A different state from failMe: the credential works,
 	// there is simply nothing to bind a folder to.
@@ -344,11 +346,10 @@ type fakeInstance struct {
 	// posted file writes — the facts validate's writeTargets carry. Nil falls
 	// back to featureTables (tables only).
 	writeRows func(kind, id string) (fakeWriteRow, bool)
-	// movedFolders models an organization whose files are in Folders: each
-	// folder target is resolved against these top-level Folders, by id or by
-	// name (case-insensitively) in the validate request's feature
-	// (fakeResolveFolders). nil is an organization before the move.
-	movedFolders []fakeFolder
+	// folders are the organization's top-level Folders: each folder target is
+	// resolved against them, by id or by name (case-insensitively) in the
+	// validate request's feature (fakeResolveFolders).
+	folders []fakeFolder
 	// noWriteTargets models an instance older than validate's writeTargets:
 	// the key is absent from every answer.
 	noWriteTargets bool
@@ -735,6 +736,9 @@ func (f *fakeInstance) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.noTenant {
 			delete(body, "tenant")
+		}
+		if f.dataAppFiles != 0 {
+			body["limits"] = map[string]any{"dataAppFiles": f.dataAppFiles}
 		}
 		writeJSON(w, body)
 		return
@@ -1219,7 +1223,7 @@ func (f *fakeInstance) serveWrites(w http.ResponseWriter, r *http.Request) bool 
 		if result.WriteTargets == nil && !f.noWriteTargets {
 			computed := *result
 			computed.WriteTargets = fakeWriteTargets(in.Files, f.writeTargetRow)
-			fakeResolveFolders(computed.WriteTargets, f.movedFolders, in.FeatureID, in.WorkflowID)
+			fakeResolveFolders(computed.WriteTargets, f.folders, in.FeatureID, in.WorkflowID)
 			result = &computed
 		}
 		// resolved.workflowIDs / agentIDs: the run edges of the POSTED files,

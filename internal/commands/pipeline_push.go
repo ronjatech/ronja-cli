@@ -350,6 +350,8 @@ type pipelinePushResult struct {
 	// liveAlready are the files left out of Files because their live table
 	// already held them.
 	liveAlready []string
+	// folderLine is Error with its file count followed by the files it counts.
+	folderLine string
 }
 
 // pipelineFileResult is what happened to one file.
@@ -404,6 +406,9 @@ type pipelineFileResult struct {
 	// drift marks a refusal for drift — what `ronja <kind> pull` takes into an
 	// adopted folder — so the run's summary can name it.
 	drift bool
+	// heldByDraft is the draft a `sync apply` refusal names when that draft is
+	// all that stands in the way (pipelineDraftOpen).
+	heldByDraft *openDraft
 }
 
 // printPipelineDocsResult renders one docs sidecar's outcome.
@@ -858,7 +863,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	// counting it among the files that "did not land" tells an author their table
 	// is not there when it is, and tells a script the push produced nothing to
 	// publish when it produced everything.
-	failed, docsFailed := 0, 0
+	failed, docsFailed, heldByDraft := 0, 0, 0
 	for _, path := range ordered {
 		// One Ctrl-C, one message. Without this every remaining file makes its
 		// own doomed request and prints its own refusal, turning a single
@@ -890,12 +895,14 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		if err := f.saveBaseline(); err != nil {
 			fmt.Fprintf(os.Stderr, "  Note: could not record what was pushed in the local baseline (%v).\n", err)
 		}
-		switch file.Outcome {
-		case pushOutcomePushed, pullPending:
-		case pushOutcomeDocsFailed:
+		switch {
+		case file.Outcome == pushOutcomeDocsFailed:
 			docsFailed++
-		default:
+		case !file.landed():
 			failed++
+			if file.heldByDraft != nil {
+				heldByDraft++
+			}
 		}
 	}
 
@@ -1006,9 +1013,14 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	if len(problems) == 0 {
 		return result, nil
 	}
-	result.Error = strings.Join(problems, ", and ")
+	var tail string
 	if opts.pullHint != "" && result.refusedForDrift() {
-		result.Error += fmt.Sprintf(" — what changed on the server since this folder last applied it is taken into the folder with `%s pull` (then commit it)", f.Kind.Command)
+		tail = fmt.Sprintf(" — what changed on the server since this folder last applied it is taken into the folder with `%s pull` (then commit it)", f.Kind.Command)
+	}
+	result.Error = strings.Join(problems, ", and ") + tail
+	if failed > 0 {
+		problems[0] = namedFailures(problems[0], result.landedNot())
+		result.folderLine = strings.Join(problems, ", and ") + tail
 	}
 	// Typed when the health checks and/or the metric tag halves are the ONLY
 	// problems, decided from the tally above and never from the error string,
@@ -1018,6 +1030,8 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	// checks" or "only the tags".
 	if ctx.Err() == nil {
 		switch {
+		case heldByDraft > 0 && heldByDraft == failed && len(problems) == 1:
+			return result, draftOpenRefusal{fmt.Errorf("%s%s", result.Error, listFailedFiles(result.failedFiles()))}
 		case failedTags > 0 && failedChecks > 0 && len(problems) == 2:
 			// Tags AND checks, and nothing else: both advisory to the SQL, so
 			// typed as the tag leg carrying the checks leg.
@@ -1031,6 +1045,19 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		}
 	}
 	return result, fmt.Errorf("%s%s", result.Error, listFailedFiles(result.failedFiles()))
+}
+
+// pipelineDraftOpen refuses a file under `sync apply` whose table has an open
+// draft of the caller's that this checkout never wrote and that holds SQL or a
+// name neither live nor the file holds: nothing here can say whose work it is, and
+// pushing over it would lose it. A change list's copy never records a draft, so
+// this is the refusal `ronja propose` carries to the approval (draft_open).
+func pipelineDraftOpen(out pipelineFileResult, path string, draft *api.Table) pipelineFileResult {
+	out.Outcome = pushOutcomeRefused
+	out.heldByDraft = tableDraftOf(draft)
+	out.Error = tableDraftOpenDetail(path, out.heldByDraft)
+	fmt.Fprintf(os.Stderr, "  Refused: %s — %s\n", path, out.Error)
+	return out
 }
 
 // refusedForDrift reports whether any unit of this push was refused for drift.
@@ -1216,11 +1243,23 @@ func tableNameLeg(liveHash liveHashes, path string, declared *string, live, draf
 	if action == nameDrift {
 		reasons = append(reasons, nameDriftReason("the live table", live.Name, *declared, base))
 	}
-	if draft != nil && declared != nil &&
-		!draftNameIsOurs(draft.Name, *declared, live.Name, base, liveHash.stagedName(path, draft.ID)) {
-		reasons = append(reasons, nameDriftReason("your draft "+draft.ID, draft.Name, *declared, base))
+	if reason := draftNameDrift(liveHash, path, declared, live, draft); reason != "" {
+		reasons = append(reasons, reason)
 	}
 	return action, reasons
+}
+
+// draftNameDrift is the draft half of tableNameLeg, "" when the draft's name is
+// ours or there is no draft or declared name.
+func draftNameDrift(liveHash liveHashes, path string, declared *string, live, draft *api.Table) string {
+	if draft == nil || declared == nil {
+		return ""
+	}
+	base := nameBaseline{Recorded: liveHash.tableName(path), Stem: tableNameFor(path)}.withCarried(liveHash.carriedTableStem(path))
+	if draftNameIsOurs(draft.Name, *declared, live.Name, base, liveHash.stagedName(path, draft.ID)) {
+		return ""
+	}
+	return nameDriftReason("your draft "+draft.ID, draft.Name, *declared, base)
 }
 
 // recordTableNameAgreement records the NAME's agreement at the two moments it is
@@ -1628,6 +1667,13 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 		// (b) Our OWN draft moved. Not paranoia: the chat agent's editDerivedTable
 		// works in exactly this row, so without this leg a web or chat edit to
 		// your own draft vanishes silently under the PUT below.
+		//
+		// Under `sync apply`, a draft this checkout never wrote keeps its own SQL
+		// and name apart from the legs against live (heldSQL, heldName): when
+		// those are clean it is refused as the open draft it is
+		// (pipelineDraftOpen), which the deploy discards, not as drift.
+		var heldSQL, heldName string
+		heldApart := false
 		if draft != nil {
 			against := recorded.DraftSHA256
 			// ONLY when the fingerprint was taken from THIS draft. A recorded id
@@ -1636,9 +1682,11 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 			// comparing it against the old draft's bytes reports drift on a draft
 			// nobody touched, or, if they happen to match, agreement on one
 			// somebody did.
-			if recorded.DraftID != draft.ID {
+			unrecorded := recorded.DraftID != draft.ID
+			if unrecorded {
 				against = ""
 			}
+			heldApart = unrecorded && opts.LiveFirst
 			if against == "" && liveKnown {
 				// A draft this checkout never wrote to — opened in the web builder
 				// or by chat, or replacing one this folder used to know about. There
@@ -1649,14 +1697,36 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 				against = wfdir.HashString(liveCode)
 			}
 			if reason := driftReason(codec, content, "your draft "+draft.ID, draft, against); reason != "" {
-				drifted = append(drifted, reason)
-				sqlDrifted++
+				if heldApart {
+					heldSQL = reason
+				} else {
+					drifted = append(drifted, reason)
+					sqlDrifted++
+				}
 			}
 		}
 		// (d) The NAME — see tableNameLeg.
-		nameLive, nameReasons := tableNameLeg(liveHash, path, declaredName, live, draft)
+		nameDraft := draft
+		if heldApart {
+			nameDraft = nil
+			heldName = draftNameDrift(liveHash, path, declaredName, live, draft)
+		}
+		nameLive, nameReasons := tableNameLeg(liveHash, path, declaredName, live, nameDraft)
 		drifted = append(drifted, nameReasons...)
 		nameDrifted := len(nameReasons)
+		if heldSQL != "" || heldName != "" {
+			if len(drifted) == 0 {
+				return pipelineDraftOpen(out, path, draft)
+			}
+			if heldSQL != "" {
+				drifted = append(drifted, heldSQL)
+				sqlDrifted++
+			}
+			if heldName != "" {
+				drifted = append(drifted, heldName)
+				nameDrifted++
+			}
+		}
 		forced := false
 		if len(drifted) > 0 {
 			if !opts.Force {
@@ -2425,6 +2495,27 @@ func printPipelineFileResult(out *os.File, file pipelineFileResult) {
 		printSample(out, file.Sample)
 	}
 	printResourceURL(out, reportKeyWidth, file.URL)
+}
+
+// landed reports whether the file's table holds what it pushed. A file whose
+// docs failed landed: its table is there.
+func (file pipelineFileResult) landed() bool {
+	switch file.Outcome {
+	case pushOutcomePushed, pullPending, pushOutcomeDocsFailed:
+		return true
+	}
+	return false
+}
+
+// landedNot are the files behind the count "N of M file(s) did not land".
+func (r *pipelinePushResult) landedNot() []failedFile {
+	var out []failedFile
+	for _, file := range r.Files {
+		if !file.landed() {
+			out = append(out, failedFile{file.Path, file.Error})
+		}
+	}
+	return out
 }
 
 // failedFiles are the files behind the summary's problem counts, in the order

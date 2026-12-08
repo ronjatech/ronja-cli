@@ -38,11 +38,38 @@ func listFailedFiles(files []failedFile) string {
 	return b.String()
 }
 
+// maxNamedFailures caps the files a folder line names before it counts the rest.
+const maxNamedFailures = 3
+
+// namedFailures is a count sentence's form on a folder line, which a change
+// list's page and `propose wait` print alone: the count, then each file it
+// counts with the first line of its refusal, "; "-separated, past three the
+// number of the rest.
+func namedFailures(count string, files []failedFile) string {
+	parts := make([]string, 0, maxNamedFailures+1)
+	for i, file := range files {
+		if i == maxNamedFailures {
+			parts = append(parts, fmt.Sprintf("and %d more", len(files)-i))
+			break
+		}
+		// A first line that introduces the lines below ends with a colon.
+		reason := strings.TrimSuffix(firstLine(&file.reason), ":")
+		if reason == "" {
+			reason = "no reason was given"
+		}
+		parts = append(parts, file.path+": "+reason)
+	}
+	return count + ": " + strings.Join(parts, "; ")
+}
+
 // failureSummary is a loop's one-line summary of what did not land, "" for none
-// or no result.
+// or no result: for a pipeline, its folder line, which names the failed files.
 func (r *pipelinePushResult) failureSummary() string {
 	if r == nil {
 		return ""
+	}
+	if r.folderLine != "" {
+		return r.folderLine
 	}
 	return r.Error
 }
@@ -51,10 +78,20 @@ func (r *pipelinePublishResult) failureSummary() string {
 	if r == nil {
 		return ""
 	}
+	if r.folderLine != "" {
+		return r.folderLine
+	}
 	return r.Error
 }
 
 func (r *automationPushResult) failureSummary() string {
+	if r == nil {
+		return ""
+	}
+	return r.Error
+}
+
+func (r *agentPushResult) failureSummary() string {
 	if r == nil {
 		return ""
 	}

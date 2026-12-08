@@ -318,6 +318,7 @@ type (
 	plainLockChecks     LockChecks
 	plainLockCheckEntry LockCheckEntry
 	plainLockAutomation LockAutomation
+	plainLockAgent      LockAgent
 )
 
 // publicTwin maps each twin back to the type a person actually knows about.
@@ -339,6 +340,7 @@ var publicTwin = map[reflect.Type]reflect.Type{
 	reflect.TypeOf(plainLockChecks{}):     reflect.TypeOf(LockChecks{}),
 	reflect.TypeOf(plainLockCheckEntry{}): reflect.TypeOf(LockCheckEntry{}),
 	reflect.TypeOf(plainLockAutomation{}): reflect.TypeOf(LockAutomation{}),
+	reflect.TypeOf(plainLockAgent{}):      reflect.TypeOf(LockAgent{}),
 }
 
 // rewriteInternalTypeNames renames the decode twins out of a json type error,

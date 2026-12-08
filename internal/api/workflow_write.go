@@ -160,8 +160,7 @@ type ValidateFolderRole struct {
 	FolderID string `json:"folderID,omitempty"`
 	// Feature is set where Folder is a name read in it.
 	Feature string `json:"feature,omitempty"`
-	// Role is "read" or "add", or "write" for a save before the
-	// organization's files moved.
+	// Role is "read" or "add".
 	Role string `json:"role"`
 	// Literal is the code's literal where it names the Folder otherwise.
 	Literal string `json:"literal,omitempty"`
@@ -207,8 +206,8 @@ type ValidateWriteTarget struct {
 	TargetTableKind string `json:"targetTableKind,omitempty"`
 	OwnerWorkflowID string `json:"ownerWorkflowID,omitempty"`
 	LogicalName     string `json:"logicalName,omitempty"`
-	// Refusal is why the publish would refuse a folder target, in an
-	// organization whose files are in Folders: the server's words.
+	// Refusal is why the publish would refuse a folder target: the server's
+	// words.
 	Refusal string `json:"refusal,omitempty"`
 	// Missing marks a refused folder target whose path names by its name no
 	// Folder of the workflow's feature, which creating that Folder answers.

@@ -74,6 +74,19 @@ func (imp *featureImport) rewrite(f *importFolder) error {
 			}
 			f.automationBodies[address] = body
 		}
+	case wfdir.KindAgent:
+		f.agentBodies = map[string]agentBody{}
+		for address, row := range f.agents {
+			body, err := imp.agentFileFor(f, address, row)
+			if err != nil {
+				return err
+			}
+			f.agentBodies[address] = body
+		}
+	case wfdir.KindWorkflow, wfdir.KindModule:
+		// Their code is de-aliased by the codec as the shared writer lays it down.
+	default:
+		return fmt.Errorf("import has no rewrite for folder kind %q", f.Kind.Name)
 	}
 	return nil
 }

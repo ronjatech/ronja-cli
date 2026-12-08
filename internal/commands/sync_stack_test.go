@@ -245,27 +245,24 @@ func TestSyncStackAddSendsAJarAsItsDigestAndNeverRewritesIt(t *testing.T) {
 	t.Fatalf("validate was posted no %s: %+v", testJarPath, f.validated[0].Files)
 }
 
-// A folder that writes files is not declared on a stack outside the default
-// Space: every deploy of it there would be refused, so it is reported instead.
-func TestSyncStackAddReportsAFolderWriterOutsideTheDefaultSpace(t *testing.T) {
+// A folder that writes files is declared on a stack outside the default Space
+// like any other: a Folder it saves into is placed by its feature.
+func TestSyncStackAddDeclaresAFolderWriterOutsideTheDefaultSpace(t *testing.T) {
 	f := newFakeCopyInstance(t)
 	f.defaultSpace = "space-main"
 	tree := t.TempDir()
 	writer := stackTreeFolder(t, f, tree, "workflows/exporter", `{"exports": {"kind": "folder", "write": true}}`, `{"exports": "/exports"}`, "print('hi')\n")
 	plain := stackTreeFolder(t, f, tree, "workflows/plain", `{}`, `{}`, "print('hi')\n")
 
+	// Its folder write source is left for a person to bind on dev.
 	out, err := runCLI(t, tree, "sync", "stack", "add", "dev", "--feature", "col-dev", "--yes")
-	if err == nil || !strings.Contains(err.Error(), "1 undeclared folder") {
+	if err == nil || !strings.Contains(err.Error(), "1 unbound dependency") {
 		t.Fatalf("stack add: %v\n%s", err, out)
 	}
-	if _, declared := loadStacks(t, writer)["dev"]; declared {
-		t.Fatal("the file writer was declared on dev")
-	}
-	if _, declared := loadStacks(t, plain)["dev"]; !declared {
-		t.Fatal("the plain folder was not declared")
-	}
-	if !strings.Contains(out, "workflows/exporter  not declared: it writes files") {
-		t.Fatalf("report:\n%s", out)
+	for _, root := range []string{writer, plain} {
+		if _, declared := loadStacks(t, root)["dev"]; !declared {
+			t.Fatalf("%s was not declared on dev:\n%s", root, out)
+		}
 	}
 }
 

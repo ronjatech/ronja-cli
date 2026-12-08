@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -17,6 +18,29 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 	"github.com/spf13/cobra"
 )
+
+// proposeArgs answers the guesses an agent makes at reading a list back,
+// `propose status <id>`, `propose show <id>` and `propose <folder> <id>`, with
+// the command that does it. A folder named status or show is still proposed.
+func proposeArgs(cmd *cobra.Command, args []string) error {
+	id := ""
+	if len(args) == 2 && strings.HasPrefix(args[1], "changelist-") {
+		id = args[1]
+	}
+	guessed := id != ""
+	if len(args) > 0 && (args[0] == "status" || args[0] == "show") {
+		if info, err := os.Stat(args[0]); err != nil || !info.IsDir() {
+			guessed = true
+		}
+	}
+	switch {
+	case guessed && id != "":
+		return fmt.Errorf("propose takes one folder. To see change list %s: ronja propose wait %s", id, id)
+	case guessed:
+		return errors.New("propose takes one folder. To see a change list: ronja propose wait <change-list-id>")
+	}
+	return cobra.MaximumNArgs(1)(cmd, args)
+}
 
 func newProposeCmd() *cobra.Command {
 	var (
@@ -169,7 +193,7 @@ push. For a first migration, or to name the database yourself, pass
 directory proposed, and propose remembers nothing. propose sends every folder
 under the directory it is given, so run it from the build's root, which holds
 migrations/ and the folders that use it, and they go on one list.`,
-		Args: cobra.MaximumNArgs(1),
+		Args: proposeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
 			if len(args) == 1 {
@@ -433,12 +457,15 @@ func recordProposals(found []discoveredFolder, plan proposePlan, copied map[stri
 	}
 	var notes []string
 	for _, folder := range found {
-		switch folder.Kind.Name {
-		case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule:
-		default:
+		if !writes[folder.Root] {
 			continue
 		}
-		if !writes[folder.Root] {
+		switch folder.Kind.Name {
+		case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule:
+		case wfdir.KindPipeline, wfdir.KindAutomation, wfdir.KindAgent:
+			continue
+		default:
+			notes = append(notes, fmt.Sprintf("%s: propose has no arm for folder kind %q, so this folder recorded nothing of what it proposed", folder.Rel, folder.Kind.Name))
 			continue
 		}
 		manifest, err := json.Marshal(folder.Manifest)
@@ -574,21 +601,19 @@ func planProposedFolders(ctx context.Context, base string, resolved *config.Reso
 }
 
 // passOwnDrafts turns each folder refused only because the proposer's own
-// draft of its row is open (draft_open) into the update it would be once that
-// draft is gone: the person sees the draft when they approve, and the deploy
-// discards it. A workflow or data-app draft is always the caller's own; a
-// module has one draft, which is the proposer's only when they drafted it and
-// edited it last. Anyone else's stays refused, naming them.
+// drafts of its rows are open (draft_open) into the update it would be once
+// those drafts are gone: the person sees each draft when they approve, and the
+// deploy discards it. A workflow, data-app or table draft is always the
+// caller's own; a module has one draft, which is the proposer's only when they
+// drafted it and edited it last. Anyone else's stays refused, naming them.
 func passOwnDrafts(ctx context.Context, client *api.Client, folders []syncApplyFolderReport) error {
 	var me string
 	for i := range folders {
 		line := &folders[i]
-		row := slices.IndexFunc(line.Units, func(u syncApplyUnitReport) bool { return u.Kind == "" })
-		if line.Verdict != verdictRefused || line.Reason != syncReasonDraftOpen || len(rowUnits(line.Units)) != 1 || line.Units[row].Draft == nil {
+		held := heldOnlyByOwnDrafts(*line)
+		if held == nil {
 			continue
 		}
-		u := &line.Units[row]
-		d := u.Draft
 		if line.Kind == wfdir.KindModule {
 			if me == "" {
 				who, err := client.Me(ctx)
@@ -597,20 +622,59 @@ func passOwnDrafts(ctx context.Context, client *api.Client, folders []syncApplyF
 				}
 				me = who.User.ID
 			}
-			if d.DrafterUserID != me || d.UpdatedBy != me {
+			u := line.Units[held[0]]
+			if d := u.Draft; d.DrafterUserID != me || d.UpdatedBy != me {
 				line.Detail = fmt.Sprintf("module %s has an open draft (%s) that is not only yours: drafted by %s and last edited by %s at %s. Approving a change list never discards a colleague's draft: ask them to publish or discard it, then propose again",
 					u.ID, d.ID, orUnknown(d.DrafterUserID), orUnknown(d.UpdatedBy), d.UpdatedAt.UTC().Format(time.RFC3339))
 				continue
 			}
 		}
-		edited := d.UpdatedAt.UTC().Format(time.RFC3339)
-		u.Action = string(applyActionUpdate)
-		u.Detail = fmt.Sprintf("your open draft %s (last edited %s) is discarded when this list deploys", d.ID, edited)
+		var ids []string
+		for _, j := range held {
+			u := &line.Units[j]
+			edited := u.Draft.UpdatedAt.UTC().Format(time.RFC3339)
+			u.Action = string(applyActionUpdate)
+			u.Detail = fmt.Sprintf("your open draft %s (last edited %s) is discarded when this list deploys", u.Draft.ID, edited)
+			ids = append(ids, fmt.Sprintf("%s (last edited %s)", u.Draft.ID, edited))
+		}
 		line.Verdict, line.Reason = verdictApplied, ""
 		kind, _ := wfdir.KindByName(line.Kind)
-		line.Detail = fmt.Sprintf("would push and publish the %s once your open draft %s (last edited %s) is discarded", kind.Label, d.ID, edited)
+		if kind.Name == wfdir.KindPipeline {
+			line.Detail = fmt.Sprintf("%s, once your open %s %s %s discarded", describeCompared(kind, line.Units, line.Claims),
+				plural(len(ids), "draft"), joinAnd(ids), agree(len(ids), "is", "are"))
+			continue
+		}
+		line.Detail = fmt.Sprintf("would push and publish the %s once your open draft %s is discarded", kind.Label, ids[0])
 	}
 	return nil
+}
+
+// heldOnlyByOwnDrafts are the indexes of a refused folder's draft_open units
+// when nothing else it holds is refused, so `ronja propose` lets the folder
+// through (passOwnDrafts). Nil otherwise. A workflow, data-app or module
+// folder has one row; a pipeline folder has one per table.
+func heldOnlyByOwnDrafts(line syncApplyFolderReport) []int {
+	if line.Verdict != verdictRefused || line.Reason != syncReasonDraftOpen {
+		return nil
+	}
+	if line.Kind != wfdir.KindPipeline {
+		row := slices.IndexFunc(line.Units, func(u syncApplyUnitReport) bool { return u.Kind == "" })
+		if len(rowUnits(line.Units)) != 1 || line.Units[row].Draft == nil {
+			return nil
+		}
+		return []int{row}
+	}
+	var held []int
+	for j, u := range line.Units {
+		switch {
+		case u.Action != string(applyActionRefuse) && u.Action != string(applyActionUnanchored):
+		case u.Reason == syncReasonDraftOpen && u.Draft != nil:
+			held = append(held, j)
+		default:
+			return nil
+		}
+	}
+	return held
 }
 
 // proposedMigrations is what planProposedMigrations found.

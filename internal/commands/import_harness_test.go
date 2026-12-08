@@ -30,6 +30,7 @@ type fakeImportInstance struct {
 	app     *fakeAppInstance
 	pipe    *fakePipelineInstance
 	auto    *fakeAutomationInstance
+	agents  *fakeAgentInstance
 	managed *fakeManaged
 	inv     *fakeInventory
 	// changeLists answers the change-list upload and the migrations route.
@@ -70,9 +71,9 @@ type fakeImportInstance struct {
 	spaceEchoMissing map[string]bool
 }
 
-// createFolder is POST /filesystem/folders with featureID, in an organization
-// whose files are in Folders: a new top-level Folder of that feature, which
-// validate then resolves (movedFolders), or a 409 for a name the feature holds.
+// createFolder is POST /filesystem/folders with featureID: a new top-level
+// Folder of that feature, which
+// validate then resolves (folders), or a 409 for a name the feature holds.
 func (f *fakeImportInstance) createFolder(w http.ResponseWriter, r *http.Request) {
 	var in struct{ FeatureID, Name, ParentID string }
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.FeatureID == "" || in.Name == "" || in.ParentID != "" {
@@ -84,14 +85,14 @@ func (f *fakeImportInstance) createFolder(w http.ResponseWriter, r *http.Request
 	}
 	f.wf.mu.Lock()
 	defer f.wf.mu.Unlock()
-	for _, folder := range f.wf.movedFolders {
+	for _, folder := range f.wf.folders {
 		if folder.FeatureID == in.FeatureID && strings.EqualFold(folder.Name, in.Name) {
 			http.Error(w, `{"error":"a Folder of that name exists"}`, http.StatusConflict)
 			return
 		}
 	}
 	created := fakeFolder{ID: "fld-" + strings.ToLower(in.Name), Name: in.Name, FeatureID: in.FeatureID}
-	f.wf.movedFolders = append(f.wf.movedFolders, created)
+	f.wf.folders = append(f.wf.folders, created)
 	f.createdFolders = append(f.createdFolders, created)
 	f.validatedAtCreate = append(f.validatedAtCreate, len(f.wf.validated))
 	writeJSON(w, map[string]string{"id": created.ID, "name": created.Name, "featureID": created.FeatureID})
@@ -113,7 +114,7 @@ func (w noSpaceEcho) Write(b []byte) (int, error) {
 func newFakeImportInstance(t *testing.T) *fakeImportInstance {
 	t.Helper()
 	f := &fakeImportInstance{t: t, wf: newFakeInstance(t), app: newFakeAppInstance(t),
-		pipe: newFakePipelineInstance(t), auto: newFakeAutomationInstance(t), inv: newFakeInventory(),
+		pipe: newFakePipelineInstance(t), auto: newFakeAutomationInstance(t), agents: newFakeAgentInstance(t), inv: newFakeInventory(),
 		mcpServers: map[string]bool{}, fail: map[string]int{}, failOnce: map[string]int{},
 		codexes: map[string]api.Codex{}, unreadable: map[string]bool{}, changeLists: newFakeChangeLists()}
 	// validate's writeTargets resolve against the rows this instance holds,
@@ -135,14 +136,14 @@ func newFakeImportInstance(t *testing.T) *fakeImportInstance {
 		return fakeWriteRow{FeatureID: row.FeatureID, Name: row.Name, TableKind: row.Kind}, true
 	}
 	f.managed = newFakeManaged(t, func(kind, id string) fakeRowFacts {
-		for _, probe := range []func(string, string) fakeRowFacts{f.wf.probeRow, f.app.probeRow, f.pipe.probeRow, f.auto.probeRow} {
+		for _, probe := range []func(string, string) fakeRowFacts{f.wf.probeRow, f.app.probeRow, f.pipe.probeRow, f.auto.probeRow, f.agents.probeRow} {
 			if facts := probe(kind, id); facts.Exists {
 				return facts
 			}
 		}
 		return fakeRowFacts{}
 	})
-	f.wf.managed, f.app.managed, f.pipe.managed, f.auto.managed = f.managed, f.managed, f.managed, f.managed
+	f.wf.managed, f.app.managed, f.pipe.managed, f.auto.managed, f.agents.managed = f.managed, f.managed, f.managed, f.managed, f.managed
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.server.Close)
 	return f
@@ -238,6 +239,8 @@ func (f *fakeImportInstance) serve(w http.ResponseWriter, r *http.Request) {
 		f.app.serve(w, r)
 	case strings.HasPrefix(p, "/api/v2/automations"):
 		f.auto.serve(w, r)
+	case f.agents.holds(r):
+		f.agents.serveAgentRoute(w, r)
 	case strings.HasPrefix(p, "/api/v2/feature/"), strings.HasPrefix(p, "/api/v2/table/"),
 		strings.HasPrefix(p, "/api/v2/tag/"), strings.HasPrefix(p, "/api/v2/duckdb"):
 		f.pipe.serve(w, r)

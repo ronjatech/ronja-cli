@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -471,7 +472,7 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	// Recorded BEFORE the resolution, because the resolution is what destroys the
 	// answer — see the same line in runPush.
 	result.DraftPreexisted = existing.Row() != nil
-	target, err := resolveAppPushTarget(ctx, client, f, appApplyDecision(f), existing, result)
+	target, err := resolveAppPushTarget(ctx, client, f, appApplyDecision(f), existing, local, result)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +554,16 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		verdict, err := checkAppDrift(f, target, remoteFiles, hashAppFiles(f.baselineCodec(), files), local, opts.Force, head,
 			driftAsk{draft: result.DraftPreexisted, apply: opts.Apply})
 		if err != nil {
-			return refuseUnwritten(beyondDraftOpen(f, existing.App, err))
+			err = beyondDraftOpen(f, existing.App, err)
+			// With the draft gone, the push writes to a copy of live. Only an
+			// apply is told: a plain push may --force onto the draft, whose files
+			// are the ones that count then.
+			if opts.Apply && errors.As(err, new(draftOpenRefusal)) {
+				if live, liveErr := readLiveFiles(); liveErr == nil {
+					err = cmp.Or(refuseAppFilesOverLimit(ctx, f, live, local), err)
+				}
+			}
+			return refuseUnwritten(err)
 		}
 		baselineClean = verdict.BaselineClean
 		// Server-side preconditions are armed EXACTLY where the drift guard
@@ -573,6 +583,12 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	writeTitle, err := appTitleLeg(f, existing.App, target, head, opts.Force)
 	if err != nil {
 		return refuseUnwritten(err)
+	}
+	// A create asked this before it made the row.
+	if !result.Created {
+		if err := refuseAppFilesOverLimit(ctx, f, remoteFiles, local); err != nil {
+			return refuseUnwritten(err)
+		}
 	}
 
 	// landed tracks what the baseline may honestly claim as the sync proceeds, so
@@ -904,7 +920,7 @@ func compileMessageOf(verr error, fromWrite *api.CompileError) string {
 // deleted, archived or turned into a proposal is reported as broken by
 // inspectAppTarget. Quietly creating a second app would leave the old one's
 // viewers pointing at a row nobody edits any more.
-func resolveAppPushTarget(ctx context.Context, client *api.Client, f *folder, decision applyDecision, existing appTarget, result *appPushResult) (*api.DataApp, error) {
+func resolveAppPushTarget(ctx context.Context, client *api.Client, f *folder, decision applyDecision, existing appTarget, local map[string]string, result *appPushResult) (*api.DataApp, error) {
 	// The no-feature refusal, which sync_decision.go owns so that a dry-run reads
 	// the same sentence rather than a second wording of it. Only ever set on a
 	// create, so it stays inside this function's own create branch in effect.
@@ -912,6 +928,9 @@ func resolveAppPushTarget(ctx context.Context, client *api.Client, f *folder, de
 		return nil, err
 	}
 	if decision.Creates() {
+		if err := refuseAppFilesOverLimit(ctx, f, nil, local); err != nil {
+			return nil, err
+		}
 		featureID := f.Binding.FeatureID
 		// A first push is the one path here that WRITES a binding, so this is
 		// where the organization has to be authoritative rather than adopted from

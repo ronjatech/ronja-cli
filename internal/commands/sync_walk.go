@@ -202,12 +202,9 @@ func discoverFolders(dir string) ([]discoveredFolder, error) {
 			continue
 		}
 		folder.Kind = kind
-		// Every kind the registry knows is covered by every verb, a module folder
-		// included. ⚠️ Each verb's kind switch therefore needs an arm for EVERY
-		// kind: status ends in a workflow `default:` and check in a pipeline one,
-		// so a kind that reached them uncaught would be reported on as the wrong
-		// kind, against the wrong endpoints, using its own id. Module folders were
-		// held back here as not covered until each verb had its own arm.
+		// Every kind the registry knows reaches every verb, so a new kind needs an
+		// arm in each verb's kind switch; a switch without one refuses the folder
+		// naming the kind (TestKindSwitchesRefuseAnUnknownKind).
 		//
 		// The kind probe reads one key and forgives everything else, so a
 		// manifest that will not decode, declares a format version this build

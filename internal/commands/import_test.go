@@ -1154,15 +1154,14 @@ func notCarriedFixture(t *testing.T) *fakeImportInstance {
 	return f
 }
 
-// TestImportListsEveryResourceItLeftOut is M6: every resource the inventory
-// lists and no folder holds — a connector table, a workflow's output, a saved
-// agent, a note, a secret, a codex, an MCP server — is in notImported with why,
-// in --json and in the human report.
+// TestImportListsEveryResourceItLeftOut: every resource the inventory lists
+// and no folder holds — a connector table, a workflow's output, a note, a
+// secret, a codex, an MCP server — is in notImported with why, in --json and
+// in the human report.
 func TestImportListsEveryResourceItLeftOut(t *testing.T) {
 	fixture := func() *fakeImportInstance {
 		f := importFixture(t)
 		for _, res := range []api.ReferenceResource{
-			{Kind: "agent", ID: "agent-triage", Name: "Triage"},
 			{Kind: "note", ID: "note-policy", Name: "Policy"},
 			{Kind: "secret", ID: "secret-crm", Name: "crm"},
 			{Kind: "codex", ID: "cdx-docs", Name: "Docs"},
@@ -1180,7 +1179,6 @@ func TestImportListsEveryResourceItLeftOut(t *testing.T) {
 	for id, want := range map[string]string{
 		"table-raw-orders": "kind integration has no SQL",
 		"table-daily":      "the output of workflow workflow-report",
-		"agent-triage":     "saved agent is not a kind the tree carries",
 		"note-policy":      "note is not a kind the tree carries",
 		"secret-crm":       "never goes into a repository",
 		"cdx-docs":         "codex is not a kind the tree carries",
@@ -1195,7 +1193,7 @@ func TestImportListsEveryResourceItLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, human)
 	}
-	if !strings.Contains(human, "Not imported (7)") || !strings.Contains(human, "agent-triage") {
+	if !strings.Contains(human, "Not imported (6)") || !strings.Contains(human, "note-policy") {
 		t.Fatalf("the human report does not list what was left out:\n%s", human)
 	}
 }

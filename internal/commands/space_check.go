@@ -20,8 +20,7 @@ const (
 	syncReasonSpaceMismatch = "space_mismatch"
 	// syncReasonBindSpaceMismatch — the folder would write, run or use a
 	// secret outside the stack's Space, or in a row in no feature, through a
-	// bind or a raw id; or, before the organization's files are in Folders,
-	// write files from a stack outside the organization's default Space.
+	// bind or a raw id.
 	syncReasonBindSpaceMismatch = "bind_space_mismatch"
 	// syncReasonAddressSpaceMismatch — an address resolves to a row outside the
 	// stack's Space, or names a folder whose stack of the same name declares
@@ -443,35 +442,19 @@ func (r *spaceRule) placeRow(o gateOutside, kind, id string) error {
 	return r.placeRead(o, featureID, err)
 }
 
-// placeFolder places folder write scope t. Once the organization's files are
-// in Folders, a Folder belongs to its feature and is placed by it. Before
-// that, a run writes files as a machine principal, whose paths resolve in the
-// organization's default Space whatever its feature's Space is (BL-c4d8), so
-// only a stack in the default Space may write one.
+// placeFolder places folder write scope t: a Folder belongs to its feature
+// and is placed by it.
 func (r *spaceRule) placeFolder(o gateOutside, t api.ValidateWriteTarget) error {
 	if r == nil {
 		return nil
 	}
-	if inFolders(t) {
-		o.Target = "into the Folder " + orUnknown(t.TargetPath)
-		if t.TargetFeatureID == "" {
-			// A folder validate refused, which no feature holds: where a deploy
-			// is planned refuseRefusedFolders names it.
-			return nil
-		}
-		return r.placeFeature(o, t.TargetFeatureID)
-	}
-	o.Target = "into the folder " + orUnknown(t.TargetPath)
-	space, err := r.l.space(r.spaceID)
-	if err != nil {
-		return fmt.Errorf("check whether stack %q's Space %s is the organization's default Space, where a run's file writes land: %w — nothing was written", r.f.Stack, r.spaceID, err)
-	}
-	if space.IsDefault {
+	o.Target = "into the Folder " + orUnknown(t.TargetPath)
+	if t.TargetFeatureID == "" {
+		// A folder validate refused, which no feature holds: where a deploy is
+		// planned refuseRefusedFolders names it.
 		return nil
 	}
-	o.Why = fmt.Sprintf("a run's file writes land in the organization's default Space, not in %s — write a table in the stack's own feature instead", r.l.describeSpace(r.spaceID))
-	r.outside = append(r.outside, o)
-	return nil
+	return r.placeFeature(o, t.TargetFeatureID)
 }
 
 // refuseUnplaced adds a target the rule cannot place at all.

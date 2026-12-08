@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -322,6 +323,13 @@ func decideApplyBind(f *folder, files map[string]string) (report aliasReport, re
 	}
 	report = checkAliases(f.Manifest, f.selection(), f.Codec, files,
 		folderStems(f.Kind, files), folderFieldRefs(f.Kind, f.Root, files))
+	if f.Kind.Name == wfdir.KindAgent {
+		for _, r := range f.agentPathRefusals() {
+			report.Address = append(report.Address, r)
+			report.Refusals = append(report.Refusals, r.Detail)
+		}
+		report.Warnings = append(report.Warnings, agentLiteralIDWarnings(f, agentFieldRefs(f.Root))...)
+	}
 	if err := report.err(); err != nil {
 		// An unresolved ADDRESS is its own outcome — "apply that folder first"
 		// or "the two stacks point at different targets" — not a missing bind,
@@ -414,6 +422,36 @@ func decideApplyPushPreflight(f *folder, files map[string]string) (reason, detai
 		if err := refuseBoundAutomationsWithNoFeature(f); err != nil {
 			return syncReasonNoFeature, err.Error()
 		}
+	case wfdir.KindAgent:
+		if err := agentFolderNeedsID(f); err != nil {
+			if r, ok := asManagedRefusal(err); ok {
+				return r.Reason, r.Detail
+			}
+			return syncReasonUnreadable, err.Error()
+		}
+		gone, err := f.goneAddresses()
+		if err != nil {
+			return syncReasonUnreadable, err.Error()
+		}
+		if len(gone) > 0 {
+			return syncReasonOrphanedFile, goneRefusal(gone)
+		}
+		if _, err := readAgentPlan(f, "deployed"); err != nil {
+			if errors.As(err, new(*agentCycleError)) {
+				return syncReasonCyclicDependency, err.Error()
+			}
+			return syncReasonUnreadable, err.Error()
+		}
+		// The claim's own rule, asked before anything of the run is written:
+		// the server refuses a create with a claim by a caller who may not
+		// write the feature.
+		if f.managed != nil && f.managed.canWrite != nil && !*f.managed.canWrite {
+			for _, p := range sortedPaths(files) {
+				if f.Binding.Agents[p] == "" {
+					return syncReasonCreateNeedsWrite, fmt.Sprintf("%s: %s", p, agentCreateNeedsWriteDetail(f, ""))
+				}
+			}
+		}
 	case wfdir.KindDataApp:
 		if err := refuseMissingAppEntrypoint(f, files); err != nil {
 			return syncReasonMissingEntrypoint, err.Error()
@@ -428,15 +466,17 @@ func decideApplyPushPreflight(f *folder, files map[string]string) (reason, detai
 		if err := refuseModuleMarkers(files); err != nil {
 			return syncReasonModuleMarker, err.Error()
 		}
-	default:
-		// The workflow kind. Its own whole-folder guard, and the one a folder-grain
-		// decision can never reach: a bound folder whose .py was renamed without
-		// its manifest has exactly one decision — `update` — so the gate cleared it
-		// and the dry-run called it deployable, twenty folders before the apply
-		// exited 1 on it.
+	case wfdir.KindWorkflow:
+		// Its own whole-folder guard, and the one a folder-grain decision can
+		// never reach: a bound folder whose .py was renamed without its manifest
+		// has exactly one decision — `update` — so the gate cleared it and the
+		// dry-run called it deployable, twenty folders before the apply exited 1
+		// on it.
 		if err := refuseMissingEntrypoint(f, files); err != nil {
 			return syncReasonMissingEntrypoint, err.Error()
 		}
+	default:
+		return syncReasonUnreadable, fmt.Sprintf("apply has no preflight for folder kind %q", f.Kind.Name)
 	}
 	return "", ""
 }
@@ -460,15 +500,29 @@ func applyDecisionsFor(f *folder, paths []string) []applyDecision {
 			out = append(out, automationApplyDecision(f, path))
 		}
 		return out
+	case wfdir.KindAgent:
+		out := make([]applyDecision, 0, len(paths))
+		for _, path := range paths {
+			d := applyDecision{Path: path, ID: f.Binding.Agents[path], Action: applyActionUpdate}
+			if d.ID == "" {
+				d.Action, d.noRow = applyActionCreate, true
+				if f.Binding.FeatureID == "" {
+					d = refusedDecision(d, syncReasonNoFeature, fmt.Errorf("%s has no Agent yet and this folder names no feature, so there is nowhere to create one.\n  %s", path, f.featureAdvice()))
+				}
+			}
+			out = append(out, d)
+		}
+		return out
 	case wfdir.KindDataApp:
 		return []applyDecision{appApplyDecision(f)}
 	case wfdir.KindModule:
-		// One creation unit, like the other two draft kinds — and its own arm:
-		// the workflow decision below would read Binding.WorkflowID, which a
-		// module folder never sets, and call every bound module a create.
+		// One creation unit, like the other two draft kinds.
 		return []applyDecision{moduleApplyDecision(f)}
-	default:
+	case wfdir.KindWorkflow:
 		return []applyDecision{workflowApplyDecision(f)}
+	default:
+		return []applyDecision{refusedDecision(applyDecision{}, syncReasonUnreadable,
+			fmt.Errorf("apply has no decision for folder kind %q", f.Kind.Name))}
 	}
 }
 

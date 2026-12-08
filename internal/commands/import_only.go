@@ -64,6 +64,11 @@ func (imp *featureImport) rowFeatureOf(id string) (string, error) {
 		if m, err = imp.client.GetModule(imp.ctx, id); err == nil {
 			featureID = m.FeatureID
 		}
+	case markers.IsResourceID(markers.KindAgent, id):
+		var a *api.Agent
+		if a, err = imp.client.GetAgent(imp.ctx, id); err == nil {
+			featureID = a.FeatureID
+		}
 	default:
 		var a *api.Automation
 		if a, err = imp.client.GetAutomation(imp.ctx, id); err == nil {
@@ -71,7 +76,7 @@ func (imp *featureImport) rowFeatureOf(id string) (string, error) {
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("--only %s: read it to find its feature: %w — pass the id of a table, workflow, data app, module or automation you can read", id, err)
+		return "", fmt.Errorf("--only %s: read it to find its feature: %w — pass the id of a table, workflow, data app, module, automation or Agent you can read", id, err)
 	}
 	if featureID == "" {
 		return "", fmt.Errorf("--only %s is in no feature, so there is no feature to import it from", id)

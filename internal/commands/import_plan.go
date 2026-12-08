@@ -70,6 +70,8 @@ type importFolder struct {
 	automations map[string]*api.Automation // address → row
 	// automationBodies are the rendered automation files, address → body.
 	automationBodies map[string]string
+	agents           map[string]*api.Agent // address → row
+	agentBodies      map[string]agentBody
 	access           *api.DataAppAccess
 
 	FolderID string
@@ -108,6 +110,11 @@ func (f *importFolder) seedTaken() {
 		for address := range f.automations {
 			f.taken[strings.ToLower(automationNameFor(address))] = true
 		}
+	case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule, wfdir.KindAgent:
+		// An Agent names a sibling by its path ("x.json"), which no alias
+		// can spell.
+	default:
+		panic(fmt.Sprintf("seedTaken has no arm for folder kind %q", f.Kind.Name))
 	}
 }
 
@@ -115,7 +122,7 @@ func (f *importFolder) seedTaken() {
 func (f *importFolder) clearPlan() {
 	f.deps, f.bind, f.addressIDs = map[string]wfdir.Dependency{}, map[string]string{}, map[string]string{}
 	f.aliasOf, f.taken = map[string]string{}, map[string]bool{}
-	f.access, f.automationBodies = nil, nil
+	f.access, f.automationBodies, f.agentBodies = nil, nil, nil
 }
 
 // resetPlan returns a WORKFLOW folder to where it stood before its
@@ -165,6 +172,15 @@ func (f *importFolder) replanWithout(gone map[string]bool) {
 				delete(f.automations, address)
 			}
 		}
+	case wfdir.KindAgent:
+		for address, agent := range f.agents {
+			if gone[agent.ID] {
+				delete(f.agents, address)
+			}
+		}
+	case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule:
+	default:
+		panic(fmt.Sprintf("replanWithout has no arm for folder kind %q", f.Kind.Name))
 	}
 	f.seedTaken()
 }
@@ -544,6 +560,8 @@ func (imp *featureImport) portability(f *importFolder, byID map[string]*importRo
 			imp.recordWritten(f, t, alias)
 		case target != nil && target.folder == f && f.Kind.Name == wfdir.KindPipeline:
 			// A sibling: written as its stem by the pipeline rewrite.
+		case target != nil && target.folder == f && f.Kind.Name == wfdir.KindAgent:
+			// A sibling Agent: written as its file (agentRefSpelling).
 		case target != nil && target.folder != f && addressDepKindFits(t.depKind, target):
 			alias := f.claimAlias(t.depKind, t.id, target.res.Name)
 			f.deps[alias] = wfdir.Dependency{Kind: t.depKind, From: relFrom(f, target.folder), Address: target.address}

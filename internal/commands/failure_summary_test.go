@@ -148,8 +148,10 @@ func TestPipelinePushHumanReportKeepsTheCountSentence(t *testing.T) {
 	}
 }
 
-// sync apply's detail is one line for every reason: the folder's units carry
-// the per-file outcomes, and a --json reader keys on the detail.
+// sync apply's detail is one line for every reason, which a --json reader keys
+// on. A pipeline's count sentence goes on to name each failed file with its
+// refusal, as a change list's page and `propose wait` print the folder line
+// alone.
 func TestSyncApplyDetailIsOneLineWhenFilesFail(t *testing.T) {
 	t.Run("pipeline", func(t *testing.T) {
 		f := newFakePipelineInstance(t)
@@ -162,8 +164,30 @@ func TestSyncApplyDetailIsOneLineWhenFilesFail(t *testing.T) {
 
 		out, _ := runCLI(t, tree, "sync", "apply", "--stack", "prod", "--json")
 		line := applyFolderLine(t, applyReportOf(t, out), "sales")
-		if line.Reason != syncReasonNotDeployed || line.Detail != "1 of 1 file(s) did not land" {
-			t.Errorf("line = %+v, want not_deployed with the count sentence alone", line)
+		if line.Reason != syncReasonNotDeployed || !strings.HasPrefix(line.Detail, "1 of 1 file(s) did not land: orders.sql: ") ||
+			strings.Contains(line.Detail, "\n") {
+			t.Errorf("line = %+v, want not_deployed, the count, then orders.sql and its refusal on one line", line)
+		}
+	})
+	t.Run("pipeline, more than three", func(t *testing.T) {
+		f := newFakePipelineInstance(t)
+		signInPipeline(t, f)
+		seedFeature(f, "private")
+		files, bound := map[string]string{}, map[string]string{}
+		for _, name := range []string{"a", "b", "c", "d", "e"} {
+			id := "table-" + name
+			f.AddTable(&api.Table{ID: id, Name: name, FeatureID: "collection-1", Code: "SELECT * FROM raw"})
+			files[name+".sql"], bound[name+".sql"] = "SELECT broken FROM raw", id
+			f.syncOutcome[id] = "build_failed"
+		}
+		tree, _ := applyPipelineTree(t, f, files, bound, nil)
+
+		out, _ := runCLI(t, tree, "sync", "apply", "--stack", "prod", "--json")
+		line := applyFolderLine(t, applyReportOf(t, out), "sales")
+		named := strings.Split(line.Detail, "; ")
+		if len(named) != 4 || !strings.HasPrefix(named[0], "5 of 5 file(s) did not land: a.sql: ") || !strings.HasPrefix(named[2], "c.sql: ") ||
+			named[3] != "and 2 more" {
+			t.Errorf("detail = %q, want the count, a, b and c named, then \"and 2 more\"", line.Detail)
 		}
 	})
 	t.Run("automation", func(t *testing.T) {

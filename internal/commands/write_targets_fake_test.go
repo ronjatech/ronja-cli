@@ -35,8 +35,7 @@ import (
 //     literal are folder targets carrying the normalized path and no id
 //     (:148-158, Site.FolderWriteScope sites.go :113-125, NormalizeFolder
 //     folders.go :384-404); the root and a `..` path declare nothing;
-//   - in an organization whose files moved into Folders, each folder target is
-//     resolved as the publish resolves it (resolveFolderWriteTargets): its
+//   - each folder target is resolved as the publish resolves it (resolveFolderWriteTargets): its
 //     first segment names a Folder by id or by name in the request's feature,
 //     compared case-insensitively, whoever can see it; the target carries the
 //     Folder's id and feature, or a refusal, and is missing, in the request's
@@ -298,13 +297,9 @@ type fakeFolder struct {
 }
 
 // fakeResolveFolders resolves the folder targets in out against folders, in
-// featureID; nil folders is an organization before the move, which resolves
-// nothing. A target no Folder answers carries a refusal, and is missing when
+// featureID. A target no Folder answers carries a refusal, and is missing when
 // it names a Folder by name.
 func fakeResolveFolders(out []api.ValidateWriteTarget, folders []fakeFolder, featureID, workflowID string) {
-	if folders == nil {
-		return
-	}
 	for i := range out {
 		t := &out[i]
 		if t.TargetKind != api.WriteTargetFolder {

@@ -41,8 +41,10 @@ func planRawIDLifts(ctx context.Context, resolved *config.Resolved, l *spaceLook
 	for _, d := range found {
 		switch d.Kind.Name {
 		case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindPipeline:
-		default:
+		case wfdir.KindModule, wfdir.KindAutomation, wfdir.KindAgent:
 			continue
+		default:
+			return nil, nil, fmt.Errorf("the raw-id lift has no arm for folder kind %q", d.Kind.Name)
 		}
 		m := d.Manifest
 		if len(m.Stacks) == 0 && len(m.Instances) == 0 {

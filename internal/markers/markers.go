@@ -33,7 +33,8 @@
 //     one to break.
 //   - `{{ file('reports/monthly', 'write') }}` names a store-relative FOLDER
 //     PATH, not a `file-` id — see pymarkers.fileMarkerPattern and
-//     rworkflow.ExtractFileRefs, which bind a (path, mode) scope and never an id.
+//     pymarkers.ExtractFileRefsFromContent, which bind a (path, mode) scope and
+//     never an id.
 //     A path is already organization-independent, and every such marker in every
 //     folder that exists today would otherwise be classified as an undeclared
 //     alias. Worse, once someone declared a dependency called `reports` the
@@ -119,11 +120,10 @@ const (
 	// 'write') }}`, `tools.saveFile(…, folder='/exports')`). Marker-less, and
 	// unlike every other kind it names a PATH rather than a row, so it is only
 	// ever declared as a write-capable data source ("write": true) whose per-stack
-	// bind is that path: before the organization's files are in Folders a folder
-	// is owned by no feature and every deployment in the organization shares it
-	// (once they are, the path starts with its Folder), and the write gate admits
-	// a write into it only for a stack that binds it on purpose. Nothing resolves through it — the code
-	// keeps the path it was written with.
+	// bind is that path, which starts with its Folder; the write gate admits a
+	// write into another feature's Folder only for a stack that binds it on
+	// purpose. Nothing resolves through it — the code keeps the path it was
+	// written with.
 	KindFolder = "folder"
 )
 

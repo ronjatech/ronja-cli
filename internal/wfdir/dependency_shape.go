@@ -40,6 +40,7 @@ type AddressError struct {
 // a table id; see accessDependencies), at its metrics/<stem>.json address.
 var addressKinds = map[string]bool{
 	markers.KindTable: true, markers.KindWorkflow: true, markers.KindDataApp: true, markers.KindModule: true,
+	markers.KindAgent: true,
 }
 
 // writeKinds are the kinds a write-capable data source may be: a table a
@@ -71,7 +72,7 @@ func checkDependencyShape(alias string, d Dependency) error {
 	case d.Write && d.Output:
 		return fmt.Errorf("dependency %q is declared both \"write\" and \"output\" — an output is the folder's own table, written by name; a write-capable data source is somebody else's, bound per stack", alias)
 	case d.From != "" && !addressKinds[d.Kind]:
-		return fmt.Errorf("dependency %q is a %s declared by address, and only a table, metric (kind \"table\"), workflow, dataapp or module is managed by a folder", alias, d.Kind)
+		return fmt.Errorf("dependency %q is a %s declared by address, and only a table, metric (kind \"table\"), workflow, dataapp, module or agent is managed by a folder", alias, d.Kind)
 	case d.Write && !writeKinds[d.Kind]:
 		return fmt.Errorf("dependency %q is a write-capable %s, and only a table, a codex, a folder or a feature is written through a dependency", alias, d.Kind)
 	case d.Kind == markers.KindFolder && !d.Write:

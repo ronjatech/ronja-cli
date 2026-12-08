@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -271,6 +272,9 @@ func (f *folder) resolveAddressDependencies(ctx context.Context) {
 			f.spaces = newSpaceLookupOn(ctx, client)
 		}
 		f.addressBind, f.addressErrors, f.addressEdges, f.addressPending = resolveAddressDeps(ctx, client, f.spaces, f.Root, f.Manifest, f.Stack)
+	}
+	if f.Kind.Name == wfdir.KindAgent {
+		f.resolveAgentPathRefs(ctx, client)
 	}
 	if f.addressBind != nil {
 		f.Codec = newAliasCodec(f.Manifest.Dependencies, f.codecBind())
@@ -581,7 +585,7 @@ func resolveAddressDeps(ctx context.Context, client *api.Client, spaces *spaceLo
 		}
 		if !addressKindHeldBy(dep.Kind, kind, dep.Address) {
 			refuse(alias, syncReasonAddressFolderUnreadable,
-				"%s is a %s folder, and a %s at address %q is not something it manages", dep.From, kind.Label, dep.Kind, dep.Address)
+				"%s is %s folder, and %s at address %q is not something it manages", dep.From, kind.LabelWithArticle(), wfdir.WithArticle(dep.Kind), dep.Address)
 			continue
 		}
 		here := m.Stacks[stack]
@@ -796,6 +800,8 @@ func addressKindHeldBy(depKind string, kind wfdir.Kind, address string) bool {
 		return depKind == markers.KindDataApp && address == ""
 	case wfdir.KindModule:
 		return depKind == markers.KindModule && address == ""
+	case wfdir.KindAgent:
+		return depKind == markers.KindAgent && wfdir.ManagedKindAt(kind, address) == wfdir.ManagedAgent
 	}
 	return false
 }
@@ -812,8 +818,81 @@ func claimKindFits(depKind, resourceKind string) bool {
 		return resourceKind == wfdir.ManagedDataApp
 	case markers.KindModule:
 		return resourceKind == wfdir.ManagedModule
+	case markers.KindAgent:
+		return resourceKind == wfdir.ManagedAgent
 	}
 	return false
+}
+
+// resolveAgentPathRefs resolves an Agent folder's path references into other
+// folders as the address dependencies they are, into the folder's address
+// results under agentPathAlias keys — so a reference to a row the same run
+// creates defers exactly as a declared address dependency does.
+func (f *folder) resolveAgentPathRefs(ctx context.Context, client *api.Client) {
+	folder, _, err := readAgentFolder(f.Root)
+	if err != nil {
+		return
+	}
+	parsed, _ := folder.parse()
+	deps := agentPathDependencies(f.Root, parsed)
+	if len(deps) == 0 {
+		return
+	}
+	if f.spaces == nil && client != nil {
+		f.spaces = newSpaceLookupOn(ctx, client)
+	}
+	synthetic := *f.Manifest
+	synthetic.Dependencies = deps
+	bind, errs, edges, pending := resolveAddressDeps(ctx, client, f.spaces, f.Root, &synthetic, f.Stack)
+	merge := func(dst *map[string]string, src map[string]string) {
+		for k, v := range src {
+			if *dst == nil {
+				*dst = map[string]string{}
+			}
+			(*dst)[k] = v
+		}
+	}
+	merge(&f.addressBind, bind)
+	for k, v := range errs {
+		if f.addressErrors == nil {
+			f.addressErrors = map[string]wfdir.AddressError{}
+		}
+		dep := deps[k]
+		v.Detail = fmt.Sprintf("the reference to %s: ", path.Join(dep.From, dep.Address)) + strings.TrimPrefix(v.Detail, fmt.Sprintf("dependency %q: ", k))
+		f.addressErrors[k] = v
+	}
+	for k, v := range pending {
+		if f.addressPending == nil {
+			f.addressPending = map[string]addressPending{}
+		}
+		f.addressPending[k] = v
+	}
+	f.addressEdges = append(f.addressEdges, edges...)
+}
+
+// agentPathRefusals are an Agent folder's path references into other folders
+// that did not resolve, as the address refusals a declared dependency earns.
+func (f *folder) agentPathRefusals() []addressRefusal {
+	folder, _, err := readAgentFolder(f.Root)
+	if err != nil {
+		return nil
+	}
+	parsed, _ := folder.parse()
+	deps := agentPathDependencies(f.Root, parsed)
+	var out []addressRefusal
+	for _, alias := range sortedKeys(deps) {
+		if _, ok := f.addressBind[alias]; ok {
+			continue
+		}
+		dep := deps[alias]
+		e, recorded := f.addressErrors[alias]
+		if !recorded {
+			e = wfdir.AddressError{Reason: syncReasonAddressUnresolved, Detail: fmt.Sprintf(
+				"a reference to %s (%s) was not resolved — this command does not read the repository's server state", dep.From, describeAddressKey(dep.Address))}
+		}
+		out = append(out, addressRefusal{Alias: alias, Reason: e.Reason, Detail: e.Detail})
+	}
+	return out
 }
 
 func describeAddressKey(address string) string {

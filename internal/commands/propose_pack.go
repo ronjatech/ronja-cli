@@ -152,8 +152,9 @@ func packProposal(base string, folders []discoveredFolder, migrationDirs []strin
 
 // proposeFolderPaths is every file of a folder its deploy reads, by the
 // push's own readers (the enumeration readLocalFiles and readPipelineFiles
-// read, and a pipeline's metric, checks and docs readers), with ronja.json
-// and ronja.lock.json. Paths are relative to the folder.
+// read, an Agent folder's prompts, and a pipeline's metric, checks and docs
+// readers), with ronja.json and ronja.lock.json. Paths are relative to the
+// folder.
 func proposeFolderPaths(folder discoveredFolder) ([]string, error) {
 	paths := []string{wfdir.ManifestName}
 	if _, err := os.Lstat(filepath.Join(folder.Root, wfdir.LockName)); err == nil {
@@ -165,6 +166,18 @@ func proposeFolderPaths(folder discoveredFolder) ([]string, error) {
 	}
 	for p := range enumeration.Files {
 		paths = append(paths, p)
+	}
+	if folder.Kind.Name == wfdir.KindAgent {
+		mds, err := enumerateAgentMarkdown(folder.Root)
+		if err != nil {
+			return nil, err
+		}
+		for p := range mds.Files {
+			if !agentReadme(p) {
+				paths = append(paths, p)
+			}
+		}
+		return paths, nil
 	}
 	if folder.Kind.Name != wfdir.KindPipeline {
 		return paths, nil

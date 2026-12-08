@@ -41,9 +41,7 @@ import (
 // declares a "spaceID", adopted or not, unmanaged included: each target the
 // feature rule lets out of the stack's feature — or, where that rule does not
 // run, each target outside it — must be in the stack's Space, or the folder is
-// refused bind_space_mismatch. A Folder is placed by its feature; before the
-// organization's files are in Folders a folder write scope passes it only on a
-// stack in the organization's default Space.
+// refused bind_space_mismatch. A Folder is placed by its feature.
 //
 // WHAT IT CHECKS, per kind:
 //
@@ -75,17 +73,13 @@ import (
 //     An unreadable one is outside — nothing can say where it lands.
 //   - a table written by NAME (`{{ write('orders_daily') }}`): admitted; the
 //     runtime creates or reuses it in the run's own feature.
-//   - a folder write scope, once the organization's files are in Folders: a
-//     Folder, which validate resolves to its feature. A Folder of the stack's
+//   - a folder write scope: a Folder, which validate resolves to its
+//     feature. A Folder of the stack's
 //     own feature is inside; another feature's is admitted only when a folder
 //     data source (`"kind": "folder", "write": true`) is bound IN THIS STACK to
 //     its id or a path it is at or below. Where a deploy is planned, a folder
 //     its publish would refuse is refused folder_missing, unless it is a
 //     Folder missing by name in a feature, which the apply creates.
-//   - a folder write scope before that: a path every feature in the
-//     organization shares, so it is never "inside" a feature. Admitted only
-//     when a folder data source is bound IN THIS STACK to that path — a
-//     deliberate, per-stack decision, and nothing a new stack inherits.
 //
 // Anything else is refused `writes_outside_target`, naming the file and line
 // (or the manifest field), the target and — when it is readable — its feature.
@@ -182,23 +176,24 @@ type writeAuthority struct {
 func (f *folder) writeAuthorityOf() writeAuthority {
 	out := writeAuthority{featureID: f.Binding.FeatureID, stack: f.Stack, bound: map[string]map[string]string{},
 		run: map[string]map[string]string{}, managed: map[string]map[string]string{}, managedFeature: map[string]string{}}
-	written := map[string]bool{}
-	for _, e := range f.addressEdges {
-		out.managedFeature[e.Alias] = e.FeatureID
-		written[e.Alias] = e.Written
-	}
 	add := func(into map[string]map[string]string, kind, id, alias string) {
 		if into[kind] == nil {
 			into[kind] = map[string]string{}
 		}
 		into[kind][id] = alias
 	}
+	// Every address edge, a declared dependency's and an Agent file's path
+	// reference alike: either binds only through an adopted folder of the same
+	// stack and repository.
+	for _, e := range f.addressEdges {
+		out.managedFeature[e.Alias] = e.FeatureID
+		if e.ID != "" && !e.Written {
+			add(out.managed, e.Kind, e.ID, e.Alias)
+		}
+	}
 	for _, alias := range f.Manifest.AliasNames() {
 		dep := f.Manifest.Dependencies[alias]
 		if dep.ByAddress() {
-			if id := f.addressBind[alias]; id != "" && !written[alias] {
-				add(out.managed, dep.Kind, id, alias)
-			}
 			continue
 		}
 		id := f.Bind[alias]
@@ -578,8 +573,12 @@ func (f *folder) noteBoundOutside(auth writeAuthority, where, verb, target, alia
 // it lives outside the stack's feature — the folder that manages it deploys
 // this stack somewhere else, which a stack block copied between stacks does.
 func (f *folder) noteManagedOutside(auth writeAuthority, where, verb, target, alias, feature string) {
-	f.noteGate(fmt.Sprintf("%s %s %s in feature %s, outside %s's feature %s — check that the folder managing it means to deploy %s there.\nIt was admitted because %q names it by address, as a row this repository manages",
-		where, verb, target, feature, describeStackFor(f.Stack), orUnknown(auth.featureID), describeStackFor(f.Stack), alias))
+	by := fmt.Sprintf("%q names it by address", alias)
+	if _, declared := f.Manifest.Dependencies[alias]; !declared {
+		by = "it is named by its path in this repository"
+	}
+	f.noteGate(fmt.Sprintf("%s %s %s in feature %s, outside %s's feature %s — check that the folder managing it means to deploy %s there.\nIt was admitted because %s, as a row this repository manages",
+		where, verb, target, feature, describeStackFor(f.Stack), orUnknown(auth.featureID), describeStackFor(f.Stack), by))
 }
 
 // describeFeatureOf names where a readable target lives.
@@ -724,10 +723,6 @@ func judgeWorkflowTarget(auth writeAuthority, t api.ValidateWriteTarget) (gateOu
 		}
 		if _, ok := auth.boundFolder(t, path); ok {
 			return gateOutside{}, false
-		}
-		if !inFolders(t) {
-			return gateOutside{Where: where, Target: fmt.Sprintf("into the folder %s", orUnknown(path)),
-				Why: "a path every feature of the organization shares, which only a folder write source (\"kind\": \"folder\", \"write\": true) bound to it in this stack admits"}, true
 		}
 		// A folder its publish would refuse is refused where a deploy is
 		// planned (refuseRefusedFolders), not here.
@@ -1164,6 +1159,10 @@ func planWriteGate(ctx context.Context, f *folder, files map[string]string, deci
 				err = gateAutomationReferences(ctx, client, f, resolved)
 			}
 		}
+	case wfdir.KindAgent:
+		if creates || every {
+			err = gateAgentReferences(ctx, client, f)
+		}
 	}
 	if err == nil {
 		return "", ""
@@ -1208,19 +1207,7 @@ func automationGateFiles(f *folder, local map[string]string) map[string]*automat
 	if len(problems) > 0 {
 		return nil
 	}
-	codec := f.Codec
-	if len(f.addressPending) > 0 {
-		bind := maps.Clone(f.codecBind())
-		if bind == nil {
-			bind = map[string]string{}
-		}
-		for alias := range f.addressPending {
-			if _, bound := bind[alias]; !bound {
-				bind[alias] = alias
-			}
-		}
-		codec = newAliasCodec(f.Manifest.Dependencies, bind)
-	}
+	codec := f.pendingCodec()
 	out := make(map[string]*automationFile, len(parsed))
 	for _, path := range sortedPaths(local) {
 		file := *parsed[path]
@@ -1230,4 +1217,22 @@ func automationGateFiles(f *folder, local map[string]string) map[string]*automat
 		out[path] = &file
 	}
 	return out
+}
+
+// pendingCodec is the folder's codec with each address dependency still
+// pending resolved to its own alias (pendingAddress).
+func (f *folder) pendingCodec() aliasCodec {
+	if len(f.addressPending) == 0 {
+		return f.Codec
+	}
+	bind := maps.Clone(f.codecBind())
+	if bind == nil {
+		bind = map[string]string{}
+	}
+	for alias := range f.addressPending {
+		if _, bound := bind[alias]; !bound {
+			bind[alias] = alias
+		}
+	}
+	return newAliasCodec(f.Manifest.Dependencies, bind)
 }

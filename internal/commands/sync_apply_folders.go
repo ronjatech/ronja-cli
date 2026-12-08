@@ -13,10 +13,9 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
-// THE FOLDERS A TREE'S WORKFLOWS SAVE INTO, in an organization whose files are
-// in Folders. Each Folder a workflow's code names by its name in its own
-// feature is one unit, kind Folder, of the first workflow folder in the run
-// that names it: create while validate reports it missing, unchanged once it
+// THE FOLDERS A TREE'S WORKFLOWS SAVE INTO. Each Folder a workflow's code
+// names by its name in its own feature is one unit, kind Folder, of the first
+// workflow folder in the run that names it: create while validate reports it missing, unchanged once it
 // exists. A real apply creates the missing ones first, before any folder is
 // pushed, from what validate reports missing then, so one created meanwhile is
 // skipped and one deleted since the plan is made again. It never renames or

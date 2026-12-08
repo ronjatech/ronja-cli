@@ -62,6 +62,9 @@ const (
 	ManagedCodeTakeoverHeldInGit     = "takeover_held_in_git"
 	ManagedCodeTakeoverSourceUnknown = "takeover_source_unknown"
 	ManagedCodeTakeoverStaleBase     = "takeover_stale_base"
+	// ManagedCodeCreateNeedsFeatureWrite — a create with a claim, by a caller
+	// who may not write the feature (a member's new Agent in a shared one).
+	ManagedCodeCreateNeedsFeatureWrite = "managed_create_needs_feature_write"
 )
 
 // Claim item outcomes (views.go OutcomeClaimed …).
@@ -170,6 +173,13 @@ type ManagedFolderAnchor struct {
 // ManagedState is one GET /managed for one folder: its claims, and its anchor.
 type ManagedState struct {
 	Claims []ManagedClaim
+	// Kinds is the resource kinds the server records an address for; nil is
+	// an older server that answered no list, which records none this CLI may
+	// assume.
+	Kinds []string
+	// CanWrite is whether the caller may write the feature, the rule a create
+	// with a claim is held to; nil is a server that did not answer it.
+	CanWrite *bool
 	// Folder is never nil: a server that answered none (a folder with no
 	// anchor reads revision 0 and an empty applied) is the same answer.
 	Folder *ManagedFolderAnchor
@@ -185,8 +195,10 @@ func (c *Client) ReadManaged(ctx context.Context, featureID, folderID string) (*
 		query.Set("folder", folderID)
 	}
 	var out struct {
-		Claims []ManagedClaim       `json:"claims"`
-		Folder *ManagedFolderAnchor `json:"folder"`
+		Kinds    []string             `json:"kinds"`
+		CanWrite *bool                `json:"canWrite"`
+		Claims   []ManagedClaim       `json:"claims"`
+		Folder   *ManagedFolderAnchor `json:"folder"`
 	}
 	if err := c.Do(ctx, "GET", "managed?"+query.Encode(), nil, &out); err != nil {
 		return nil, err
@@ -198,7 +210,7 @@ func (c *Client) ReadManaged(ctx context.Context, featureID, folderID string) (*
 	if folder.Applied == nil {
 		folder.Applied = map[string]any{}
 	}
-	return &ManagedState{Claims: out.Claims, Folder: folder}, nil
+	return &ManagedState{Claims: out.Claims, Folder: folder, Kinds: out.Kinds, CanWrite: out.CanWrite}, nil
 }
 
 // ListManaged reads one folder's claims in a feature (GET /managed). An empty
@@ -363,6 +375,22 @@ func AsAddressClaimed(err error) (*ManagedClaim, bool) {
 		return nil, false
 	}
 	return body.Claim, true
+}
+
+// IsManagedCreateNeedsFeatureWrite reports the server's refusal of a create
+// with a claim by a caller who may not write the feature.
+func IsManagedCreateNeedsFeatureWrite(err error) bool {
+	var apiErr *Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.Code == ManagedCodeCreateNeedsFeatureWrite {
+		return true
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal([]byte(apiErr.Body), &body) == nil && body.Code == ManagedCodeCreateNeedsFeatureWrite
 }
 
 // ErrorMessage is the server's `error` sentence of an HTTP error, or the

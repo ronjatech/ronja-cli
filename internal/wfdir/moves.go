@@ -81,6 +81,7 @@ const (
 	AddressTable      = "table"
 	AddressMetric     = "metric"
 	AddressAutomation = "automation"
+	AddressAgent      = "agent"
 )
 
 // AddressUnit is the kind of row a folder-relative path addresses in a folder
@@ -103,6 +104,8 @@ func AddressUnit(kind Kind, p string) string {
 		return AddressTable
 	case KindAutomation:
 		return AddressAutomation
+	case KindAgent:
+		return AddressAgent
 	}
 	return ""
 }
@@ -115,7 +118,7 @@ func isMetricPath(p string) bool {
 // KeysRowsByFile reports whether a folder kind binds one row per file, which is
 // the only kind of folder a `moved` or `removed` declaration means anything in.
 func KeysRowsByFile(kind Kind) bool {
-	return kind.Name == KindPipeline || kind.Name == KindAutomation
+	return kind.Name == KindPipeline || kind.Name == KindAutomation || kind.Name == KindAgent
 }
 
 // checkAddressDeclarations validates `moved` and `removed` with no state at all.
@@ -343,6 +346,7 @@ func (l *Lock) RekeyPath(stack, from, to string) bool {
 	}
 	moved := rekey(entry.Tables, from, to)
 	moved = rekey(entry.Automations, from, to) || moved
+	moved = rekey(entry.Agents, from, to) || moved
 	moved = rekey(entry.TableDocs, from, to) || moved
 	moved = rekey(entry.Metrics, from, to) || moved
 	moved = rekey(entry.Checks, from, to) || moved
@@ -360,6 +364,7 @@ func (l *Lock) DropPath(stack, path string) bool {
 	}
 	dropped := drop(entry.Tables, path)
 	dropped = drop(entry.Automations, path) || dropped
+	dropped = drop(entry.Agents, path) || dropped
 	dropped = drop(entry.TableDocs, path) || dropped
 	dropped = drop(entry.Metrics, path) || dropped
 	dropped = drop(entry.Checks, path) || dropped

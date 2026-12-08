@@ -9,9 +9,8 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/api"
 )
 
-// The write gate in an organization whose files are in Folders, where
-// validate resolves each folder target to its Folder's id and feature
-// (missing when it does not exist).
+// The write gate, where validate resolves each folder target to its Folder's
+// id and feature (missing when it does not exist).
 
 func folderTarget(path, id, feature string) api.ValidateWriteTarget {
 	return api.ValidateWriteTarget{Position: api.WritePositionFolderLiteral, TargetKind: api.WriteTargetFolder,
@@ -132,7 +131,7 @@ func TestWriteGateRefusesAFolderThePublishWouldRefuseOnlyAtPlan(t *testing.T) {
 // refuse no missing Folder and name none.
 func TestAMissingFolderIsPlannedOnlyByTheDeploy(t *testing.T) {
 	f, dir := gatedTree(t)
-	f.wf.movedFolders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
+	f.wf.folders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
 	root := filepath.Join(dir, "workflows/sales-report")
 	f.wf.files["workflow-report"][0].Content += `tools.saveFile(b, "y.csv", folder="Exports")` + "\n"
 	f.wf.versions["workflow-report"] = append([]api.Workflow{{ID: "wfv-web", CommittedAt: webPublishedAt()}}, f.wf.versions["workflow-report"]...)
@@ -161,11 +160,11 @@ func TestAMissingFolderIsPlannedOnlyByTheDeploy(t *testing.T) {
 	namedTheWorkflow("the dry run", true)
 }
 
-// End to end on the imported tree, moved into Folders: a workflow saving into
+// End to end on the imported tree: a workflow saving into
 // a Folder of its own feature plans and pushes, with no Folder to create.
 func TestWriteGateOwnFoldersPlanAndPush(t *testing.T) {
 	f, dir := gatedTree(t)
-	f.wf.movedFolders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
+	f.wf.folders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
 	root := filepath.Join(dir, "workflows/sales-report")
 	main := filepath.Join(root, "main.py")
 	appendLine(t, main, `tools.saveFile(b, "x.csv", folder="reports/daily")`)

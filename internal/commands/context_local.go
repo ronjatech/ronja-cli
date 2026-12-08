@@ -161,6 +161,17 @@ func printLocalWork(l *localWorkflow) {
 		return
 	}
 
+	if l.Kind == wfdir.KindAgent {
+		fmt.Fprintf(out, "    ronja sync apply --dry-run   what a deploy would change\n")
+		fmt.Fprintf(out, "    ronja sync apply             make each Agent match its files\n")
+		fmt.Fprintf(out, "    ronja sync pull              take a change made in Ronja into this folder\n\n")
+		fmt.Fprintf(out, "Each Agent is a <name>.json of settings and a <name>.md prompt beside it. A\n")
+		fmt.Fprintf(out, "setting a file does not mention is not managed here and is never touched. A\n")
+		fmt.Fprintf(out, "reference names a row by alias, by id, or by its path in this tree (a sibling\n")
+		fmt.Fprintf(out, "Agent as \"other.json\"); a prompt names an aliased id as {{<kind>:<alias>}}.\n")
+		return
+	}
+
 	if l.Kind == wfdir.KindDataApp {
 		fmt.Fprintf(out, "    ronja app status     local changes, remote state, and drift\n")
 		fmt.Fprintf(out, "    ronja app validate   compile the draft on the server\n")

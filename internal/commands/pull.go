@@ -240,23 +240,29 @@ type pullPlan struct {
 // pullRenderer reads the live rows of an adopted folder and plans its files.
 type pullRenderer func(ctx context.Context, client *api.Client, f *folder) (*pullPlan, error)
 
-func pullRendererFor(kind wfdir.Kind) pullRenderer {
+func pullRendererFor(kind wfdir.Kind) (pullRenderer, error) {
 	switch kind.Name {
 	case wfdir.KindWorkflow:
-		return pullWorkflow
+		return pullWorkflow, nil
 	case wfdir.KindDataApp:
-		return pullDataApp
+		return pullDataApp, nil
 	case wfdir.KindModule:
-		return pullModule
+		return pullModule, nil
 	case wfdir.KindPipeline:
-		return pullPipeline
+		return pullPipeline, nil
 	case wfdir.KindAutomation:
-		return pullAutomation
+		return pullAutomation, nil
+	case wfdir.KindAgent:
+		return pullAgent, nil
 	}
-	return nil
+	return nil, fmt.Errorf("pull has no arm for folder kind %q", kind.Name)
 }
 
 func runPull(ctx context.Context, kind wfdir.Kind, dir string, opts pullOptions) (*pullReport, error) {
+	render, err := pullRendererFor(kind)
+	if err != nil {
+		return nil, err
+	}
 	resolved, err := resolveInstance()
 	if err != nil {
 		return nil, err
@@ -284,7 +290,7 @@ func runPull(ctx context.Context, kind wfdir.Kind, dir string, opts pullOptions)
 	}
 
 	client := f.client()
-	plan, err := pullRendererFor(kind)(ctx, client, f)
+	plan, err := render(ctx, client, f)
 	if err != nil {
 		return nil, err
 	}
@@ -519,17 +525,25 @@ func pullRoot(dir string, kind wfdir.Kind) (string, error) {
 // and one whose `moved` / `removed` declarations the server has not applied.
 func refuseUnpullable(f *folder) error {
 	if !f.Manifest.Adopted() {
+		clone := fmt.Sprintf("To copy what is live into a fresh folder, use `%s clone`; to", f.Kind.Command)
+		if !kindHasOwnVerbs(f.Kind) {
+			clone = "To copy what is live into a fresh folder, use `ronja import feature`; to"
+		}
 		return &managedRefusal{Reason: syncReasonNotAdopted, Detail: fmt.Sprintf(
-			"%s has no folder id, so it is not a folder a repository deploys from, and there is nothing to pull into it: a pull takes a change made elsewhere back into the repository that manages the row. To copy what is live into a fresh folder, use `%s clone`; to make this folder the one that manages its rows, run `ronja sync adopt --stack <name>` in it and commit %s",
-			wfdir.ManifestName, f.Kind.Command, wfdir.ManifestName)}
+			"%s has no folder id, so it is not a folder a repository deploys from, and there is nothing to pull into it: a pull takes a change made elsewhere back into the repository that manages the row. %s make this folder the one that manages its rows, run `ronja sync adopt --stack <name>` in it and commit %s",
+			wfdir.ManifestName, clone, wfdir.ManifestName)}
 	}
 	if f.Stack == "" {
 		return fmt.Errorf("%s names no stack this credential matches — name the stack to pull from with --stack <name>", wfdir.ManifestName)
 	}
 	if f.Manifest.Stacks[f.Stack].Unmanaged {
+		clone := fmt.Sprintf(", or clone a fresh copy with `%s clone`", f.Kind.Command)
+		if !kindHasOwnVerbs(f.Kind) {
+			clone = ""
+		}
 		return &managedRefusal{Reason: syncReasonNotAdopted, Detail: fmt.Sprintf(
-			"stack %q is marked \"unmanaged\" in %s, so it deploys the classic way and no repository manages its rows on the server. Run `ronja sync adopt --stack %s` to manage them from here again, or clone a fresh copy with `%s clone`",
-			f.Stack, wfdir.ManifestName, f.Stack, f.Kind.Command)}
+			"stack %q is marked \"unmanaged\" in %s, so it deploys the classic way and no repository manages its rows on the server. Run `ronja sync adopt --stack %s` to manage them from here again%s",
+			f.Stack, wfdir.ManifestName, f.Stack, clone)}
 	}
 	if f.managed == nil {
 		return &managedRefusal{Reason: pullReasonNotClaimed, Detail: fmt.Sprintf(
@@ -608,8 +622,8 @@ func refuseUnholdableClaims(f *folder) error {
 		return nil
 	}
 	return &managedRefusal{Reason: pullReasonInexpressible, Detail: fmt.Sprintf(
-		"the server records claims under this folder's id at %s — not files a %s folder can hold, so no deploy of this folder made them. Nothing was written. Release them (`ronja sync unmanage --stack %s`, then `ronja sync adopt --stack %s` claims this folder's own rows again) and find out who made them",
-		strings.Join(bad, ", "), f.Kind.Label, f.Stack, f.Stack)}
+		"the server records claims under this folder's id at %s — not files %s folder can hold, so no deploy of this folder made them. Nothing was written. Release them (`ronja sync unmanage --stack %s`, then `ronja sync adopt --stack %s` claims this folder's own rows again) and find out who made them",
+		strings.Join(bad, ", "), f.Kind.LabelWithArticle(), f.Stack, f.Stack)}
 }
 
 // anchorPulled records the live rows as what this folder last applied, by the

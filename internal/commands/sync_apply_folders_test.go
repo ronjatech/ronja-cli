@@ -32,7 +32,7 @@ func folderUnits(r syncApplyReport) []string {
 func movedGatedTree(t *testing.T) (*fakeImportInstance, string) {
 	t.Helper()
 	f, dir := gatedTree(t)
-	f.wf.movedFolders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
+	f.wf.folders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
 	return f, dir
 }
 
@@ -161,7 +161,7 @@ func TestApplySkipsAFolderCreatedMeanwhile(t *testing.T) {
 		t.Fatalf("the plan: %v\n%s", err, describeApply(report))
 	}
 	f.wf.mu.Lock()
-	f.wf.movedFolders = append(f.wf.movedFolders, fakeFolder{ID: "fld-exports", Name: "exports", FeatureID: importFeature})
+	f.wf.folders = append(f.wf.folders, fakeFolder{ID: "fld-exports", Name: "exports", FeatureID: importFeature})
 	f.wf.mu.Unlock()
 	report, err := applyStack(t, dir, "main", "--allow-create")
 	if err != nil {
@@ -375,7 +375,7 @@ func TestApplyCarriesOnWhenTheFolderValidateFails(t *testing.T) {
 // renamed since its publish, is deployed.
 func TestAFailedFolderCreateStopsOnlyTheFoldersThatNeedIt(t *testing.T) {
 	f, dir := movedGatedTree(t)
-	f.wf.movedFolders = append(f.wf.movedFolders, fakeFolder{ID: "fld-archive", Name: "Archive", FeatureID: importFeature, StoredBy: "workflow-report", StoredAs: "Exports"})
+	f.wf.folders = append(f.wf.folders, fakeFolder{ID: "fld-archive", Name: "Archive", FeatureID: importFeature, StoredBy: "workflow-report", StoredAs: "Exports"})
 	appendLine(t, filepath.Join(dir, "workflows/sales-report", "main.py"), `tools.saveFile(b, "y.csv", folder="Exports")`)
 	newWorkflowFolder(t, dir, "daily", `tools.saveFile(b"x", "d.csv", folder="Exports")`)
 	f.fail["POST /api/v2/filesystem/folders"] = 403

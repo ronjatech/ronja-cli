@@ -160,6 +160,10 @@ type LockStack struct {
 	// below states what it is instead, and it is the one thing to read before
 	// touching any writer of this map.
 	Automations map[string]LockAutomation `json:"automations,omitempty"`
+	// Agents is an AGENT folder's per-settings-file state, keyed and committed
+	// as Automations is, for the same reason: a Saved Agent's live row is the
+	// only other place its id is written.
+	Agents map[string]LockAgent `json:"agents,omitempty"`
 	// TableDocs is a PIPELINE folder's per-DOCS-SIDECAR state: the table each
 	// committed docs file describes, and that row's documentation fingerprint as
 	// of the last moment this folder agreed with it.
@@ -548,6 +552,18 @@ type LockAutomation struct {
 	unknown unknownKeys
 }
 
+// LockAgent is one Agent settings file's recorded state on one stack: the
+// Agent's id and its `updatedAt` the last moment this folder agreed with it —
+// the drift anchor, read on LockAutomation.UpdatedAt's rules (empty disarms
+// it; it is not a content fingerprint, since one read gives the whole live
+// Agent back).
+type LockAgent struct {
+	AgentID   string `json:"agentID"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+
+	unknown unknownKeys
+}
+
 // lockKeys / lockStackKeys are the object keys each type marshals to, so the
 // sidecars can tell "a key this CLI owns" from "a key from the future".
 var (
@@ -561,6 +577,7 @@ var (
 	lockChecksKeys     = jsonFieldNames(reflect.TypeOf(LockChecks{}))
 	lockCheckEntryKeys = jsonFieldNames(reflect.TypeOf(LockCheckEntry{}))
 	lockAutomationKeys = jsonFieldNames(reflect.TypeOf(LockAutomation{}))
+	lockAgentKeys      = jsonFieldNames(reflect.TypeOf(LockAgent{}))
 	stackKeys          = jsonFieldNames(reflect.TypeOf(Stack{}))
 )
 
@@ -763,6 +780,24 @@ func (a LockAutomation) MarshalJSON() ([]byte, error) {
 	return a.unknown.merge(body)
 }
 
+func (a *LockAgent) UnmarshalJSON(data []byte) error {
+	var decoded plainLockAgent
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*a = LockAgent(decoded)
+	a.unknown.capture(data, lockAgentKeys)
+	return nil
+}
+
+func (a LockAgent) MarshalJSON() ([]byte, error) {
+	body, err := json.Marshal(plainLockAgent(a))
+	if err != nil {
+		return nil, err
+	}
+	return a.unknown.merge(body)
+}
+
 func (s *Stack) UnmarshalJSON(data []byte) error {
 	var decoded plainStack
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -888,6 +923,12 @@ func (l *Lock) Binding(stack string) Binding {
 			b.Automations[path] = automation.AutomationID
 		}
 	}
+	if len(entry.Agents) > 0 {
+		b.Agents = make(map[string]string, len(entry.Agents))
+		for path, agent := range entry.Agents {
+			b.Agents[path] = agent.AgentID
+		}
+	}
 	return b
 }
 
@@ -905,7 +946,7 @@ func (l *Lock) Binding(stack string) Binding {
 // LockAutomation.UpdatedAt names.
 func (l *Lock) SetBinding(stack string, b Binding) {
 	_, existed := l.entry(stack)
-	if !existed && b.WorkflowID == "" && b.DataAppID == "" && b.ModuleID == "" && len(b.Tables) == 0 && len(b.Automations) == 0 {
+	if !existed && b.WorkflowID == "" && b.DataAppID == "" && b.ModuleID == "" && len(b.Tables) == 0 && len(b.Automations) == 0 && len(b.Agents) == 0 {
 		// Nothing to record and nothing recorded before. `wf init --stack dev`
 		// declares the stack and creates nothing, and writing `{"stacks":{"dev":
 		// {}}}` for it puts a committed file into the customer's repo that says
@@ -971,6 +1012,20 @@ func (l *Lock) SetBinding(stack string, b Binding) {
 			automations[path] = existing
 		}
 		entry.Automations = automations
+	}
+	if b.Agents == nil {
+		entry.Agents = nil
+	} else {
+		agents := make(map[string]LockAgent, len(b.Agents))
+		for path, id := range b.Agents {
+			existing := entry.Agents[path]
+			if existing.AgentID != id {
+				existing = LockAgent{}
+			}
+			existing.AgentID = id
+			agents[path] = existing
+		}
+		entry.Agents = agents
 	}
 	l.Stacks[stack] = entry
 }
@@ -1371,6 +1426,36 @@ func (l *Lock) SetAutomationSeen(stack, path, automationID, updatedAt string) {
 	}
 	automation.AutomationID, automation.UpdatedAt = automationID, updatedAt
 	entry.Automations[path] = automation
+	l.Stacks[stack] = entry
+}
+
+// AgentSeen reads one Agent settings file's recorded Agent id and the
+// `updatedAt` this folder last agreed with, on AutomationSeen's rules.
+func (l *Lock) AgentSeen(stack, path string) (agentID, updatedAt string) {
+	if l == nil {
+		return "", ""
+	}
+	entry := l.Stacks[stack].Agents[path]
+	return entry.AgentID, entry.UpdatedAt
+}
+
+// SetAgentSeen records the Agent a settings file is and the `updatedAt` read
+// with it, on SetAutomationSeen's rules: a legacy folder (no stack) has nowhere
+// to keep it, and a path rebound to another Agent keeps nothing.
+func (l *Lock) SetAgentSeen(stack, path, agentID, updatedAt string) {
+	if stack == "" {
+		return
+	}
+	entry := l.stack(stack)
+	if entry.Agents == nil {
+		entry.Agents = map[string]LockAgent{}
+	}
+	agent := entry.Agents[path]
+	if agent.AgentID != agentID {
+		agent = LockAgent{}
+	}
+	agent.AgentID, agent.UpdatedAt = agentID, updatedAt
+	entry.Agents[path] = agent
 	l.Stacks[stack] = entry
 }
 

@@ -46,8 +46,8 @@ func newSyncCmd() *cobra.Command {
 		Long: `Check, and deploy, every Ronja folder in a tree at once.
 
 Walks down from a directory for every ronja.json — workflow, data app,
-automation, module and pipeline folders alike — and answers one question about
-all of them:
+automation, module, pipeline and Agent folders alike — and answers one question
+about all of them:
 
   ronja sync status                is the committed content what the
                                    organization holds?
@@ -56,12 +56,13 @@ all of them:
   ronja sync apply                 push and publish all of it
   ronja sync adopt                 keep the folders' state on the server
   ronja sync unmanage              ...and stop
+  ronja sync pull [dir]            take what is live into ONE folder
 
 status and check are read-only: nothing is written, not even a checkout, so they
 are safe to run on a repository you only have read access to. apply writes, and
 refuses by default to create anything that does not already exist.`,
 	}
-	sync.AddCommand(newSyncStatusCmd(), newSyncCheckCmd(), newSyncApplyCmd(), newSyncAdoptCmd(), newSyncUnmanageCmd(), newSyncStackCmd())
+	sync.AddCommand(newSyncStatusCmd(), newSyncCheckCmd(), newSyncApplyCmd(), newSyncAdoptCmd(), newSyncUnmanageCmd(), newSyncStackCmd(), newSyncPullCmd())
 	sync.PersistentFlags().StringVar(&flagSyncDir, "dir", ".",
 		"directory to walk for folders (default: the working directory)")
 	addStackFlag(sync)
@@ -392,10 +393,9 @@ func statusVerdictOfFolder(ctx context.Context, folder discoveredFolder, resolve
 		// local baseline at all, so its ordinary comparison IS the committed-file
 		// one and needs no second leg to survive a clone.
 		return verdictOfAutomationStatus(report, local)
+	case wfdir.KindAgent:
+		return agentStatusVerdict(ctx, folder, resolved)
 	case wfdir.KindModule:
-		// Its own arm, never the `default:` below: that one reads a WORKFLOW's
-		// report, and a module folder reaching it would be reported on against
-		// workflow endpoints using a module's id.
 		report, err := moduleStatusReportAt(ctx, folder.Root, resolved)
 		if err != nil {
 			return unknownVerdict("%v", err)
@@ -408,7 +408,7 @@ func statusVerdictOfFolder(ctx context.Context, folder discoveredFolder, resolve
 			return heldByLive(ctx, folder, report.opened, verdict, report.Remote.Draft.ID)
 		}
 		return verdict
-	default:
+	case wfdir.KindWorkflow:
 		report, err := workflowStatusReportAt(ctx, folder.Root, resolved)
 		if err != nil {
 			return unknownVerdict("%v", err)
@@ -421,6 +421,8 @@ func statusVerdictOfFolder(ctx context.Context, folder discoveredFolder, resolve
 			return heldByLive(ctx, folder, report.opened, verdict, report.Remote.Draft.ID)
 		}
 		return verdict
+	default:
+		return unknownVerdict("status has no arm for folder kind %q", folder.Kind.Name)
 	}
 }
 

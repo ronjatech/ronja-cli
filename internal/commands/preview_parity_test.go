@@ -64,6 +64,16 @@ func setAppliedTitle(t *testing.T, m *fakeManaged, root, stack, title string) {
 	}
 }
 
+// atFileLimit gives a fixture's live app and its folder 100 files each, in an
+// organization whose limit is 100.
+func atFileLimit(t *testing.T, fx idempotenceFixture) {
+	fx.app.dataAppFiles = 100
+	for i := 1; i < 100; i++ {
+		fx.app.putFile("app-1", limitPath(i), "export {};\n")
+		writeLocal(t, fx.root, limitPath(i), "export {};\n")
+	}
+}
+
 // previewLine is `sync apply --dry-run`'s line for a fixture's folder.
 func previewLine(t *testing.T, fx idempotenceFixture) syncApplyFolderReport {
 	t.Helper()
@@ -108,6 +118,21 @@ func TestDryRunAgreesWithApply(t *testing.T) {
 			fx.app.apps["app-1"].Name = "Renamed in the web app"
 			openOwnDraft(fx, "work in progress\n")
 			fx.edit(t)
+			asCopy(t, fx)
+		}, true, syncReasonNotDeployed},
+		"copy: a file added past the file limit": {[]string{"data app"}, func(t *testing.T, fx idempotenceFixture) {
+			atFileLimit(t, fx)
+			writeLocal(t, fx.root, limitPath(100), "export {};\n")
+			asCopy(t, fx)
+		}, true, syncReasonNotDeployed},
+		// The draft holds the added file, and is gone when the deploy runs.
+		"copy: own draft open, a file added past the file limit": {[]string{"data app"}, func(t *testing.T, fx idempotenceFixture) {
+			atFileLimit(t, fx)
+			draft := openOwnDraft(fx, "work in progress\n")
+			writeLocal(t, fx.root, limitPath(100), "export {};\n")
+			for i := 1; i <= 100; i++ {
+				fx.app.putFile(draft, limitPath(i), "export {};\n")
+			}
 			asCopy(t, fx)
 		}, true, syncReasonNotDeployed},
 		"copy: own draft open, workflow renamed by the folder, no applied title recorded": {[]string{"workflow"}, func(t *testing.T, fx idempotenceFixture) {

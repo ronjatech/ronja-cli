@@ -564,13 +564,16 @@ func folderReferences(ctx context.Context, f *folder, checker *edgeChecker) (
 		return dataAppReferences(ctx, f, checker)
 	case wfdir.KindAutomation:
 		return automationReferences(ctx, f, checker)
+	case wfdir.KindAgent:
+		return agentReferences(ctx, f, checker)
 	case wfdir.KindModule:
-		// Its own arm, never the `default:` below: the pipeline leg would scan a
-		// module's files for markers and read its `dependencies` block as aliases
-		// to bind, neither of which a module has.
+		// No checker: a module has no markers and no `dependencies` aliases, so
+		// nothing in it names a reference to check.
 		return moduleReferences(f)
-	default:
+	case wfdir.KindPipeline:
 		return pipelineReferences(ctx, f, checker)
+	default:
+		return nil, nil, nil, syncReasonUnreadable, fmt.Sprintf("check has no arm for folder kind %q", f.Kind.Name)
 	}
 }
 

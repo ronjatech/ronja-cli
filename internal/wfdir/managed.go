@@ -68,25 +68,30 @@ const (
 	ManagedAutomation = "automation"
 	ManagedTable      = "table"
 	ManagedMetric     = "metric"
+	ManagedAgent      = "agent"
 )
 
 // ManagedKindAt is the claim kind a folder of this kind holds at one address,
 // or "" when that address is not one this folder kind can hold. A folder kind
 // (workflow, data app, module) holds exactly one row, at the empty address.
+//
+// The managed-kind helpers here panic on a folder kind with no arm rather than
+// answer "holds nothing": every folder kind reaches them on its first deploy,
+// and TestManagedHelpersHaveAnArmForEveryKind walks AllKinds.
 func ManagedKindAt(kind Kind, address string) string {
-	switch kind.Name {
-	case KindWorkflow, KindDataApp, KindModule:
+	single := func(managed string) string {
 		if address != "" {
 			return ""
 		}
-		switch kind.Name {
-		case KindWorkflow:
-			return ManagedWorkflow
-		case KindDataApp:
-			return ManagedDataApp
-		default:
-			return ManagedModule
-		}
+		return managed
+	}
+	switch kind.Name {
+	case KindWorkflow:
+		return single(ManagedWorkflow)
+	case KindDataApp:
+		return single(ManagedDataApp)
+	case KindModule:
+		return single(ManagedModule)
 	case KindPipeline:
 		if isMetricPath(address) {
 			return ManagedMetric
@@ -98,6 +103,13 @@ func ManagedKindAt(kind Kind, address string) string {
 		if strings.HasSuffix(address, ".json") {
 			return ManagedAutomation
 		}
+	case KindAgent:
+		// The server refuses an Agent address under metrics/ (a metric's).
+		if strings.HasSuffix(address, ".json") && !strings.HasPrefix(address, "metrics/") {
+			return ManagedAgent
+		}
+	default:
+		panic(fmt.Sprintf("ManagedKindAt has no arm for folder kind %q", kind.Name))
 	}
 	return ""
 }
@@ -149,6 +161,14 @@ func (l *Lock) ManagedAddresses(stack string, kind Kind) []ManagedAddress {
 				out = append(out, ManagedAddress{Kind: ManagedAutomation, Address: p, ID: a.AutomationID})
 			}
 		}
+	case KindAgent:
+		for p, a := range entry.Agents {
+			if a.AgentID != "" {
+				out = append(out, ManagedAddress{Kind: ManagedAgent, Address: p, ID: a.AgentID})
+			}
+		}
+	default:
+		panic(fmt.Sprintf("ManagedAddresses has no arm for folder kind %q", kind.Name))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Address < out[j].Address })
 	return out
@@ -224,6 +244,10 @@ type automationAnchor struct {
 	Stem      string `json:"stem,omitempty"`
 }
 
+type agentAnchor struct {
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
 // AnchorKeys is every `applied` key this build reads and writes for a claim
 // kind — the keys a merge may overwrite or clear. Any other key in a claim's
 // anchor was written by a newer CLI and is carried through untouched.
@@ -238,8 +262,10 @@ func AnchorKeys(managedKind string) []string {
 		v = metricAnchor{}
 	case ManagedAutomation:
 		v = automationAnchor{}
+	case ManagedAgent:
+		v = agentAnchor{}
 	default:
-		return nil
+		panic(fmt.Sprintf("AnchorKeys has no arm for managed kind %q", managedKind))
 	}
 	keys := make([]string, 0, 6)
 	for k := range jsonFieldNames(reflect.TypeOf(v)) {
@@ -284,6 +310,12 @@ func (l *Lock) Anchor(stack string, kind Kind, address string) map[string]any {
 		case ManagedAutomation:
 			a := entry.Automations[address]
 			v = automationAnchor{UpdatedAt: a.UpdatedAt, Name: a.Name, Stem: a.Stem}
+		case ManagedAgent:
+			v = agentAnchor{UpdatedAt: entry.Agents[address].UpdatedAt}
+		case "":
+			// Not an address this folder kind holds: nothing is anchored there.
+		default:
+			panic(fmt.Sprintf("Anchor has no arm for managed kind %q", ManagedKindAt(kind, address)))
 		}
 	}
 	return toObject(v)
@@ -422,24 +454,21 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 	entry := l.stack(stack)
 	switch ManagedKindAt(kind, address) {
 	case ManagedWorkflow, ManagedDataApp, ManagedModule:
-		current := entry.WorkflowID
-		switch kind.Name {
-		case KindDataApp:
-			current = entry.DataAppID
-		case KindModule:
-			current = entry.ModuleID
-		}
-		if current != id {
-			entry.HeadVersionID, entry.Title = "", ""
-		}
+		var field *string
 		switch kind.Name {
 		case KindWorkflow:
-			entry.WorkflowID = id
+			field = &entry.WorkflowID
 		case KindDataApp:
-			entry.DataAppID = id
+			field = &entry.DataAppID
+		case KindModule:
+			field = &entry.ModuleID
 		default:
-			entry.ModuleID = id
+			return fmt.Errorf("SetManaged has no lock field for folder kind %q", kind.Name)
 		}
+		if *field != id {
+			entry.HeadVersionID, entry.Title = "", ""
+		}
+		*field = id
 		if anchor != nil {
 			var a folderAnchor
 			if err := fromObject(anchor, &a); err != nil {
@@ -514,8 +543,27 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 			a.UpdatedAt, a.Name, a.Stem = v.UpdatedAt, v.Name, v.Stem
 		}
 		entry.Automations[address] = a
+	case ManagedAgent:
+		if entry.Agents == nil {
+			entry.Agents = map[string]LockAgent{}
+		}
+		a := entry.Agents[address]
+		if a.AgentID != id {
+			a = LockAgent{}
+		}
+		a.AgentID = id
+		if anchor != nil {
+			var v agentAnchor
+			if err := fromObject(anchor, &v); err != nil {
+				return err
+			}
+			a.UpdatedAt = v.UpdatedAt
+		}
+		entry.Agents[address] = a
+	case "":
+		return fmt.Errorf("%q is not an address %s folder holds", address, kind.LabelWithArticle())
 	default:
-		return fmt.Errorf("%q is not an address a %s folder holds", address, kind.Label)
+		return fmt.Errorf("SetManaged has no lock field for managed kind %q", ManagedKindAt(kind, address))
 	}
 	l.Stacks[stack] = entry
 	return nil
@@ -540,10 +588,12 @@ func (l *Lock) DropManaged(stack string, kind Kind, address string) {
 		entry.DataAppID, entry.HeadVersionID, entry.Title = "", "", ""
 	case KindModule:
 		entry.ModuleID, entry.HeadVersionID, entry.Title = "", "", ""
-	default:
+	case KindPipeline, KindAutomation, KindAgent:
 		l.Stacks[stack] = entry
 		l.DropPath(stack, address)
 		return
+	default:
+		panic(fmt.Sprintf("DropManaged has no arm for folder kind %q", kind.Name))
 	}
 	l.Stacks[stack] = entry
 }

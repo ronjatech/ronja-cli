@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -76,6 +77,9 @@ type importReport struct {
 	// write a row it needs.
 	WritersCarried []importWriterCarried `json:"writersCarried"`
 	Problems       []string              `json:"problems,omitempty"`
+	// Notes are true of the tree and need nothing now, but bite later: two
+	// folders a fresh stack cannot deploy in one run.
+	Notes []string `json:"notes,omitempty"`
 }
 
 func (imp *featureImport) report() *importReport {
@@ -86,6 +90,7 @@ func (imp *featureImport) report() *importReport {
 		Folders: []importFolderView{}, Claims: imp.claims, Literals: imp.literals,
 		DataSources: imp.sources, Addresses: imp.addresses, Outputs: imp.outputs, ClaimedElsewhere: imp.claimedElsewhere,
 		NotImported: imp.notImported, NotCarried: imp.notCarried, AlsoFires: imp.alsoFires(), WritersCarried: imp.writersCarried, Problems: imp.problems,
+		Notes: imp.circleNotes(),
 	}
 	if r.WritersCarried == nil {
 		r.WritersCarried = []importWriterCarried{}
@@ -242,6 +247,12 @@ func printImportReport(r *importReport) {
 			fmt.Fprintf(out, "    %s/%s  %s (%s)\n", a.Folder, a.Path, a.Name, a.ID)
 		}
 	}
+	if len(r.Notes) > 0 {
+		fmt.Fprintln(out)
+	}
+	for _, n := range r.Notes {
+		fmt.Fprintf(out, "  Note: %s\n", n)
+	}
 	if len(r.Problems) > 0 {
 		fmt.Fprintln(out)
 	}
@@ -263,4 +274,31 @@ func describeAddressTarget(kind, from, address string) string {
 		label = k.Label
 	}
 	return fmt.Sprintf("the %s in %s", label, from)
+}
+
+// circleNotes names each two folders of the tree that name each other's rows
+// by address across deploy groups (a workflow and an Agent that run each
+// other): the stack the tree came from holds both, but a fresh stack's first
+// deploy refuses the earlier one (address_applies_later).
+func (imp *featureImport) circleNotes() []string {
+	kinds := map[string]string{}
+	for _, f := range imp.folders {
+		kinds[f.Rel] = f.Kind.Name
+	}
+	names := map[[2]string]bool{}
+	for _, a := range imp.addresses {
+		names[[2]string{a.Folder, path.Clean(path.Join(a.Folder, a.From))}] = true
+	}
+	var out []string
+	for pair := range names {
+		a, b := pair[0], pair[1]
+		rankA, okA := applyGroupRank[kinds[a]]
+		rankB, okB := applyGroupRank[kinds[b]]
+		if a >= b || !okA || !okB || rankA == rankB || !names[[2]string{b, a}] {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s and %s name each other, so a stack that holds neither yet cannot deploy both in one run: remove one of the references for its first deploy, then add it back", a, b))
+	}
+	sort.Strings(out)
+	return out
 }

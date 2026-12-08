@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/ronjatech/ronja-cli/internal/api"
@@ -91,6 +92,20 @@ const (
 	// syncReasonFolderAnchorTooLarge — the folder's anchor (its docs-sidecar
 	// baselines) is over the server's cap, so none of it was recorded.
 	syncReasonFolderAnchorTooLarge = "folder_anchor_too_large"
+	// syncReasonKindNotRecorded — the server records no claim of this folder's
+	// kind (an older Ronja), so nothing it creates would be found again.
+	syncReasonKindNotRecorded = "kind_not_recorded"
+	// syncReasonCreateNeedsWrite — a create the server refuses its claim for:
+	// the caller may not write the feature (a member's new Agent in a shared
+	// one).
+	syncReasonCreateNeedsWrite = "managed_create_needs_feature_write"
+	// syncReasonCannotTell — a unit the server could not say whether the caller
+	// may take live: the dry run and propose refuse it, and apply lets the
+	// server decide.
+	syncReasonCannotTell = "cannot_tell"
+	// syncReasonNeedsDecision — a change to a live row that someone else must
+	// take live: refused by the dry run and propose.
+	syncReasonNeedsDecision = "needs_decision"
 )
 
 // applyActionAdopt is a unit whose lock entry disagreed with the server's
@@ -108,6 +123,10 @@ type managedState struct {
 	// read or written. A claim in a refusal state is kept here only when a
 	// `removed` entry releases it.
 	claims map[string]*api.ManagedClaim
+	// canWrite is the server's answer to whether this caller may write the
+	// feature (the rule a create with a claim is held to); nil when it did not
+	// answer.
+	canWrite *bool
 	// folder is the FOLDER's anchor as last read or written: the per-folder
 	// state that belongs to no claim (wfdir.Lock.FolderAnchor). Never nil once
 	// refreshed; revision 0 is a folder with no anchor yet.
@@ -236,6 +255,17 @@ func (f *folder) managedClaim(address string) *api.ManagedClaimInput {
 	}
 }
 
+// managedKindRecorded reports whether a server's claim kinds cover the rows
+// a folder of this kind creates. Only an Agent folder asks: every other kind
+// predates the list, and an answer with no list (an older server) records
+// none newer.
+func managedKindRecorded(kind wfdir.Kind, kinds []string) bool {
+	if kind.Name != wfdir.KindAgent {
+		return true
+	}
+	return slices.Contains(kinds, wfdir.ManagedAgent)
+}
+
 // refreshManaged reads this folder's claims and makes the in-memory lock say
 // what the server says. READ-ONLY: it sends nothing but the GET and
 // writes nothing to disk; what it finds pending is settled by applyManaged on
@@ -271,6 +301,12 @@ func (f *folder) refreshManaged(ctx context.Context) error {
 	if err != nil {
 		return &managedReadError{err: describeManagedReadError(err, f)}
 	}
+	if !managedKindRecorded(f.Kind, state.Kinds) {
+		return &managedRefusal{Reason: syncReasonKindNotRecorded, Detail: fmt.Sprintf(
+			"this Ronja (%s) does not record %ss a folder creates, so nothing this folder deployed could be found again; update Ronja first. Nothing was written",
+			f.Resolved.URL, f.Kind.Label)}
+	}
+	st.canWrite = state.CanWrite
 	claims := state.Claims
 	st.folder = state.Folder
 	// The docs-sidecar records an older build of this branch kept on a claim's
@@ -288,8 +324,8 @@ func (f *folder) refreshManaged(ctx context.Context) error {
 		kind := wfdir.ManagedKindAt(f.Kind, c.Address)
 		if kind == "" || kind != c.ResourceKind {
 			problems = append(problems, managedRefusal{syncReasonClaimMismatch, fmt.Sprintf(
-				"the server records a %s at address %q under this folder's id (%s), and a %s folder cannot hold one there — two folders share this id (a copied folder?). Give the copy its own: delete its \"id\" from %s and run `ronja sync adopt --stack %s` in it",
-				c.ResourceKind, c.Address, st.folderID, f.Kind.Label, wfdir.ManifestName, f.Stack)})
+				"the server records %s at address %q under this folder's id (%s), and %s folder cannot hold one there — two folders share this id (a copied folder?). Give the copy its own: delete its \"id\" from %s and run `ronja sync adopt --stack %s` in it",
+				wfdir.WithArticle(c.ResourceKind), c.Address, st.folderID, f.Kind.LabelWithArticle(), wfdir.ManifestName, f.Stack)})
 			continue
 		}
 		if c.State != api.ManagedStateOK {
@@ -663,6 +699,8 @@ func (f *folder) adoptManagedClaim(address string, c *api.ManagedClaim) error {
 		}
 	case wfdir.KindAutomation:
 		f.recordBinding(f.Binding.WithAutomation(address, c.ResourceID))
+	case wfdir.KindAgent:
+		f.recordBinding(f.Binding.WithAgent(address, c.ResourceID))
 	default:
 		b, err := wfdir.Binding{FeatureID: f.Binding.FeatureID}.WithResourceID(f.Kind, c.ResourceID)
 		if err != nil {

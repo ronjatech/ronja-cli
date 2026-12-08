@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ronjatech/ronja-cli/internal/markers"
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 	"github.com/spf13/cobra"
 )
@@ -81,10 +80,9 @@ type stackAddReport struct {
 	FeatureID string `json:"featureID"`
 	Feature   string `json:"feature,omitempty"`
 	// Lifts are the raw ids lifted into dependencies before declaring.
-	Lifts   []rawIDLift       `json:"lifts"`
-	Folders []stackAddFolder  `json:"folders"`
-	Skipped []stackAddSkipped `json:"skipped"`
-	Written bool              `json:"written"`
+	Lifts   []rawIDLift      `json:"lifts"`
+	Folders []stackAddFolder `json:"folders"`
+	Written bool             `json:"written"`
 }
 
 // stackAddFolder is one folder the stack is declared in.
@@ -104,18 +102,6 @@ type stackAddFolder struct {
 	// looked for, so none of them is lifted.
 	LiteralsSkipped string `json:"literalsSkipped,omitempty"`
 }
-
-// stackAddSkipped is a folder the stack is not declared in, and why.
-type stackAddSkipped struct {
-	Path   string `json:"path"`
-	Reason string `json:"reason"`
-	Detail string `json:"detail"`
-}
-
-// syncReasonFolderWriteOutsideDefault — a folder declares a folder write
-// scope, and the new stack's Space is not the organization's default, where a
-// run's file writes land. Machine contract: add, never rename.
-const syncReasonFolderWriteOutsideDefault = "folder_write_outside_default_space"
 
 func runSyncStackAdd(ctx context.Context, dir, name, featureID string, yes bool) error {
 	if flagStack != "" {
@@ -175,39 +161,24 @@ func runSyncStackAdd(ctx context.Context, dir, name, featureID string, yes bool)
 		return declareSpaceFailed(featureID, name, err)
 	}
 	report := &stackAddReport{Stack: name, FeatureID: featureID, Feature: feature.Name,
-		Lifts: []rawIDLift{}, Folders: []stackAddFolder{}, Skipped: []stackAddSkipped{}}
-	outsideDefault := false
+		Lifts: []rawIDLift{}, Folders: []stackAddFolder{}}
 	if feature.SpaceID != "" {
 		space, err := l.space(feature.SpaceID)
 		if err != nil {
 			return declareSpaceFailed(featureID, name, err)
 		}
-		report.Space, outsideDefault = space.Name, !space.IsDefault
-	}
-
-	var declare []discoveredFolder
-	for _, d := range found {
-		if outsideDefault {
-			// See BL-c4d8.
-			if alias := folderWriteScope(d.Manifest); alias != "" {
-				report.Skipped = append(report.Skipped, stackAddSkipped{Path: d.Rel, Reason: syncReasonFolderWriteOutsideDefault,
-					Detail: fmt.Sprintf("not declared: it writes files (dependency %q, a folder write scope), and a run's file writes land in the organization's default Space, not in Space %s, so every deploy of this stack would be refused bind_space_mismatch. Write a table in the stack's own feature instead, then run this again",
-						alias, orUnknown(report.Space))})
-				continue
-			}
-		}
-		declare = append(declare, d)
+		report.Space = space.Name
 	}
 
 	// Everything is planned before the one confirmation, and nothing is
 	// written before it: the lift in memory, then each folder's declaration
 	// over the dependencies the lift adds, so the new stack's picker answers
 	// them.
-	lifts, literalsSkipped, err := planRawIDLifts(ctx, resolved, l, declare)
+	lifts, literalsSkipped, err := planRawIDLifts(ctx, resolved, l, found)
 	if err != nil {
 		return err
 	}
-	bodies, err := liftedBodies(declare, lifts)
+	bodies, err := liftedBodies(found, lifts)
 	if err != nil {
 		return err
 	}
@@ -220,7 +191,7 @@ func runSyncStackAdd(ctx context.Context, dir, name, featureID string, yes bool)
 	defer func() { flagStack, declaringFeature = previousStack, previousFeature }()
 	var plans []*bindPlan
 	var rels []string
-	for _, d := range declare {
+	for _, d := range found {
 		f, err := openFolderToPlanAt(ctx, d.Root, resolved, d.Kind)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", d.Rel, err))
@@ -288,7 +259,7 @@ func runSyncStackAdd(ctx context.Context, dir, name, featureID string, yes bool)
 			others = append(others, fmt.Sprintf("%s: %s in stack %q", folder.Path, u.Alias, u.Stack))
 		}
 	}
-	if len(unbound) > 0 || len(others) > 0 || len(report.Skipped) > 0 {
+	if len(unbound) > 0 || len(others) > 0 {
 		deps := "dependencies"
 		if len(unbound) == 1 {
 			deps = "dependency"
@@ -297,20 +268,10 @@ func runSyncStackAdd(ctx context.Context, dir, name, featureID string, yes bool)
 		if len(others) > 0 {
 			also = fmt.Sprintf(", and the lift left %d %s unbound in other stacks (%s)", len(others), pluralVerb(len(others), "alias", "aliases"), strings.Join(others, ", "))
 		}
-		return withExitCode(1, fmt.Errorf("stack %q has %d unbound %s and %d undeclared %s%s — bind each by hand in its folder's %s, or run `ronja bind --stack <name>` there once the rows exist",
-			name, len(unbound), deps, len(report.Skipped), plural(len(report.Skipped), "folder"), also, wfdir.ManifestName))
+		return withExitCode(1, fmt.Errorf("stack %q has %d unbound %s%s — bind each by hand in its folder's %s, or run `ronja bind --stack <name>` there once the rows exist",
+			name, len(unbound), deps, also, wfdir.ManifestName))
 	}
 	return nil
-}
-
-// folderWriteScope names a folder's first folder write dependency, "" for none.
-func folderWriteScope(m *wfdir.Manifest) string {
-	for _, alias := range m.AliasNames() {
-		if dep := m.Dependencies[alias]; markers.IsPathKind(dep.Kind) && dep.Write {
-			return alias
-		}
-	}
-	return ""
 }
 
 func printStackAddPlan(r *stackAddReport) {
@@ -348,9 +309,6 @@ func printStackAddPlan(r *stackAddReport) {
 		if f.LiteralsSkipped != "" {
 			fmt.Fprintf(out, "  %s  output literals not lifted: %s\n", f.Path, f.LiteralsSkipped)
 		}
-	}
-	for _, s := range r.Skipped {
-		fmt.Fprintf(out, "  %s  %s\n", s.Path, s.Detail)
 	}
 	fmt.Fprintln(out)
 }

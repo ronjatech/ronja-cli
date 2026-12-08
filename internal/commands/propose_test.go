@@ -977,3 +977,36 @@ func TestProposeRefusesMoreThanOnePushHolds(t *testing.T) {
 		t.Fatal("a list was uploaded")
 	}
 }
+
+// TestProposeStatusNamesWait: an agent reading a list back by guessing
+// `propose status <id>`, `propose show <id>` or `propose <folder> <id>` is told
+// the command that does it, and a real folder named status still proposes.
+func TestProposeStatusNamesWait(t *testing.T) {
+	const wait = "propose takes one folder. To see change list changelist-7: ronja propose wait changelist-7"
+	for _, args := range [][]string{
+		{"status", "changelist-7"},
+		{"show", "changelist-7"},
+		{".", "changelist-7"},
+	} {
+		_, err := runPropose_(t, t.TempDir(), args...)
+		if err == nil || !strings.HasPrefix(err.Error(), wait+"\n") {
+			t.Errorf("propose %v: %v, want %q", args, err, wait)
+		}
+	}
+	const noID = "propose takes one folder. To see a change list: ronja propose wait <change-list-id>"
+	if _, err := runPropose_(t, t.TempDir(), "show"); err == nil || !strings.HasPrefix(err.Error(), noID+"\n") {
+		t.Errorf("propose show: %v, want %q", err, noID)
+	}
+
+	f, dir := proposeFixture(t)
+	status := filepath.Join(filepath.Dir(dir), "status")
+	if err := os.Rename(dir, status); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPropose_(t, filepath.Dir(dir), "status", "--stack", "dev"); err != nil {
+		t.Fatalf("propose of a folder named status: %v\n%s", err, out)
+	}
+	if n := len(f.changeLists.proposals); n != 1 {
+		t.Fatalf("%d proposals were uploaded, want 1", n)
+	}
+}

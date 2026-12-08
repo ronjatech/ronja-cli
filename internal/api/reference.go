@@ -24,33 +24,6 @@ import (
 // you" and never says which — least of all now that a current backend answers a
 // lookup miss with the same 404 the no-enumeration refusal uses.
 
-// Agent is the sliver of a saved Agent the edge verifier and the write gate
-// read. FeatureID is the feature the Agent belongs to — what decides whether a
-// run edge to it stays inside a stack's feature; empty for one that
-// belongs to none.
-type Agent struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	FeatureID string `json:"featureID"`
-}
-
-// GetAgent reads one saved Agent. Scope: agents:read.
-//
-// ⚠️ Its two failure shapes need not agree about which status they use, and the
-// handler says so: an Agent that exists but is not yours answers 404, an id
-// matching nothing at all answers the lookup-miss sentinel — `400 {"error":"no
-// rows"}` on an older backend, `404 {"error":"not found"}` on a current one. The
-// CLI ships against both and accepts both, which is why the 400 arm stays: all
-// of them mean "not available to you", and that is exactly why the verifier
-// treats them identically.
-func (c *Client) GetAgent(ctx context.Context, id string) (*Agent, error) {
-	var out Agent
-	if err := c.Do(ctx, "GET", "agent/"+url.PathEscape(id), nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // Secret is the sliver of a secret the edge verifier reads.
 //
 // It carries NO credential material and never will: the read route serves the

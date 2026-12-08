@@ -99,9 +99,8 @@ SPACES. A stack that declares a "spaceID" (one outside the organization's
 default Space) deploys only into that Space: its
 feature must be there (space_mismatch), and what the folder writes or runs,
 and every secret it uses, must be too (bind_space_mismatch); an address
-resolves only to a row in that Space (address_space_mismatch). A stack outside
-the organization's default Space writes no files: a run's file writes land in
-the default Space.
+resolves only to a row in that Space (address_space_mismatch). A Folder the
+code saves into is placed by its feature.
 
 There is no --force and no --overwrite-remote. Where apply refuses on drift,
 run the folder's own command (` + "`ronja pipeline publish --overwrite-remote`" + ` and
@@ -503,7 +502,8 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 	// sync_apply_order.go), a pipeline read loop refused — after which the
 	// deferrals are asked again, since a refused pipeline holds no rows.
 	resolveDeferredAddresses(planned)
-	modules, pipelines, workflows, apps, automations, rest := applySequence(planned)
+	groups := applySequence(planned)
+	modules, pipelines, workflows := groups.modules, groups.pipelines, groups.workflows
 	resolveDeferredAddresses(planned)
 	noteUnmanagedFolders(planned)
 	// Counted only for the folders that will actually RUN. A folder held back
@@ -644,7 +644,7 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 		}
 	}
 	// PASS TWO, then what names a workflow.
-	for _, group := range [][]int{workflows, apps, automations, rest} {
+	for _, group := range [][]int{workflows, groups.agents, groups.apps, groups.automations, groups.rest} {
 		for _, i := range group {
 			run(i)
 		}
@@ -1020,6 +1020,13 @@ func planOneFolder(ctx context.Context, folder discoveredFolder,
 		}
 		return unknown(reason, "%s", detail)
 	}
+	// Before the create too, for the same reason. An app that exists is asked
+	// against the files it has, where they are read (compareWithLive, the push).
+	if f.Kind.Name == wfdir.KindDataApp && plan.creates > 0 {
+		if err := refuseAppFilesOverLimit(ctx, f, nil, files); err != nil {
+			return refuse(syncReasonNotDeployed, "%s", err.Error())
+		}
+	}
 	// Cleared. A non-nil f from here on is what the execute pass reads.
 	plan.f = f
 	return plan
@@ -1204,8 +1211,10 @@ const (
 	syncReasonSubmittedForReview = "submitted_for_review"
 	// syncReasonDraftOpen — a workflow, data-app or module folder with no local
 	// baseline, whose recorded live version is still live's, while a draft of
-	// its row is open: nothing here can say what the draft holds. Its own
-	// reason, not folded into not_deployed, because it is the one refusal a
+	// its row is open: nothing here can say what the draft holds. For a
+	// pipeline, a file whose table has an open draft of the caller's that this
+	// checkout never wrote, holding SQL or a name neither live nor the file
+	// holds (pipelineDraftOpen). Its own reason, not folded into not_deployed, because it is the one refusal a
 	// change list carries to its approval: `ronja propose` lets the proposer's
 	// own draft through, and the unit names it (syncApplyUnitReport.Draft).
 	syncReasonDraftOpen = "draft_open"
@@ -1246,9 +1255,9 @@ const (
 )
 
 // summaryOf is a pipeline or automation loop's failure as its result's one-line
-// summary, for the folder's detail: the failed-file list the loop's error ends
-// with is in the folder's units already. A loop that sets a summary returns an
-// error of that same text, wrapping nothing, so only the list is dropped.
+// summary, for the folder's detail, in place of the multi-line failed-file list
+// the loop's error ends with. summaryOf drops err's type; a caller that branches
+// on a typed refusal re-wraps it (draftOpenRefusal in applyFolder).
 func summaryOf(result interface{ failureSummary() string }, err error) error {
 	summary := result.failureSummary()
 	if summary == "" || err == nil {
@@ -1334,10 +1343,21 @@ func wouldCreateRefusal(f *folder, creates []string) (reason, detail string) {
 	// ordinary case, and --allow-create for somebody standing up an environment
 	// deliberately. A hatch nobody can find is not a hatch, and the reader here is
 	// looking at an exit code rather than at this command's help.
-	return syncReasonWouldCreate, fmt.Sprintf("%d %s here %s no row in %s yet, so a push would CREATE %s (%s). `ronja sync apply` never creates by default: there is no delete verb to undo one, and a runner that discards its checkout loses the ids and creates again next run.\n  Deploy this folder on its own (`%s push`) once and apply keeps it up to date afterwards, or re-run with --allow-create, which names the number of rows it is about to make first",
+	escape := fmt.Sprintf("Deploy this folder on its own (`%s push`) once and apply keeps it up to date afterwards, or re-run with --allow-create, which names the number of rows it is about to make first", f.Kind.Command)
+	if !kindHasOwnVerbs(f.Kind) {
+		escape = "Re-run with --allow-create, which names the number of rows it is about to make first"
+	}
+	return syncReasonWouldCreate, fmt.Sprintf("%d %s here %s no row in %s yet, so a push would CREATE %s (%s). `ronja sync apply` never creates by default: there is no delete verb to undo one, and a runner that discards its checkout loses the ids and creates again next run.\n  %s",
 		len(creates), plural(len(creates), "thing"), agree(len(creates), "has", "have"),
 		describeKeyForApply(f.Key), agree(len(creates), "it", "them"),
-		strings.Join(creates, ", "), f.Kind.Command)
+		strings.Join(creates, ", "), escape)
+}
+
+// kindHasOwnVerbs reports a kind with its own `ronja <kind>` verbs (push,
+// clone, init …). An Agent folder has only the tree's: its Kind.Command is
+// `ronja sync`, so it names `pull` and `status` right and nothing else.
+func kindHasOwnVerbs(kind wfdir.Kind) bool {
+	return kind.Name != wfdir.KindAgent
 }
 
 // applyUnitName is what one creation unit is CALLED in a refusal: the file for
@@ -1376,7 +1396,7 @@ func describeAttempt(kind wfdir.Kind, decisions []applyDecision) string {
 	// The automation kind has NO PUBLISH — its loop writes production directly —
 	// so promising one here would describe a review step that does not exist.
 	verb := "push and publish"
-	if kind.Name == wfdir.KindAutomation {
+	if kind.Name == wfdir.KindAutomation || kind.Name == wfdir.KindAgent {
 		verb = "write"
 	}
 	if updates == 0 {
@@ -1401,31 +1421,46 @@ func describeAgainstLive(ctx context.Context, plan *plannedFolder) {
 	line, f := &plan.line, plan.f
 	switch f.Kind.Name {
 	case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule:
-	case wfdir.KindPipeline, wfdir.KindAutomation:
+	case wfdir.KindPipeline, wfdir.KindAutomation, wfdir.KindAgent:
 		// Per FILE, classic and adopted folders alike: apply runs both kinds
 		// LiveFirst either way. Not while an address waits on another folder of
-		// the run, whose row does not exist yet.
-		if len(plan.pending) > 0 {
+		// the run, whose row does not exist yet — except for Agents, whose
+		// resolver tells such a reference from one no run resolves.
+		if len(plan.pending) > 0 && f.Kind.Name != wfdir.KindAgent {
 			return
 		}
-		if f.Kind.Name == wfdir.KindPipeline {
+		switch f.Kind.Name {
+		case wfdir.KindPipeline:
 			comparePipelineUnits(ctx, plan)
-		} else {
+		case wfdir.KindAutomation:
 			compareAutomationUnits(ctx, plan)
+		default:
+			compareAgentUnits(ctx, plan)
 		}
 		if !refuseCompared(f.Kind, line) {
 			line.Detail = describeCompared(f.Kind, line.Units, line.Claims)
 		}
 		return
 	default:
+		line.Verdict, line.Reason, line.Detail = verdictUnknown, syncReasonUnreadable,
+			fmt.Sprintf("a dry run has no live comparison for folder kind %q", f.Kind.Name)
 		return
 	}
 	// An adopted folder only: a classic one (no folder id) previews exactly as
 	// it always did. Folder units join line.Units only after the run.
-	if !f.adoptedHere() || len(plan.pending) > 0 || len(line.Units) != 1 || line.Units[0].Action != string(applyActionUpdate) {
+	if !f.adoptedHere() || len(plan.pending) > 0 || len(line.Units) != 1 {
+		return
+	}
+	// An app a change list created is an adopt in the folder it was proposed
+	// from, whose lock the deploy never wrote: only its file limit is asked.
+	adopting := line.Units[0].Action == string(applyActionAdopt) && f.Kind.Name == wfdir.KindDataApp
+	if !adopting && line.Units[0].Action != string(applyActionUpdate) {
 		return
 	}
 	c, err := compareWithLive(ctx, f, true)
+	if adopting && !errors.As(c.refusal, new(appFilesRefusal)) {
+		return
+	}
 	switch {
 	case err != nil:
 		line.Verdict, line.Reason, line.Detail = verdictUnknown, syncReasonLookupFailed, err.Error()
@@ -1579,6 +1614,8 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		case errors.As(pushErr, &pushTags):
 			pushChecks = pushTags.checks
 		case errors.As(pushErr, &pushChecks):
+		case errors.As(pushErr, new(draftOpenRefusal)):
+			return "", created, false, notes, draftOpenRefusal{summaryOf(push, pushErr)}
 		default:
 			return "", created, false, notes, summaryOf(push, pushErr)
 		}
@@ -1687,6 +1724,21 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		// one is the report over-claiming on the line an operator reads first.
 		return fmt.Sprintf("wrote %d %s", written, plural(written, "automation")), created, false, notes, nil
 
+	case wfdir.KindAgent:
+		// No draft to publish: an update lands live, or the draft a
+		// maintainer's write forks is committed at once.
+		push, pushErr := runAgentPush(ctx, f, agentPushOptions{})
+		created, written := countAgentWrites(push)
+		out.agentFiles(push)
+		notes = append(notes, agentFileNotes(push)...)
+		if pushErr != nil {
+			return "", created, false, notes, summaryOf(push, pushErr)
+		}
+		if written == 0 {
+			return applyNothingToPush, created, false, notes, nil
+		}
+		return fmt.Sprintf("wrote %d %s", written, plural(written, "Agent")), created, false, notes, nil
+
 	case wfdir.KindDataApp:
 		push, pushErr := runAppPush(ctx, f, appPushOptions{Validate: true, LiveFirst: true, Apply: true})
 		if push != nil && push.Created {
@@ -1730,9 +1782,9 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		return published.Detail, created, false, notes, nil
 
 	case wfdir.KindModule:
-		// The workflow arm's shape on the module loop — its own arm, because the
-		// `default:` below runs the WORKFLOW push. There is no validate to run: a
-		// module is marker-free, and the push's local guards are its whole check.
+		// The workflow arm's shape on the module loop. There is no validate to
+		// run: a module is marker-free, and the push's local guards are its whole
+		// check.
 		push, pushErr := runModulePush(ctx, f, modulePushOptions{LiveFirst: true, Apply: true})
 		if push != nil && push.Created {
 			created = 1
@@ -1759,7 +1811,7 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		}
 		return published.Detail, created, false, notes, nil
 
-	default:
+	case wfdir.KindWorkflow:
 		push, pushErr := runPush(ctx, f, pushOptions{Validate: true, LiveFirst: true, Apply: true})
 		if push != nil && push.Created {
 			created = 1
@@ -1785,6 +1837,8 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 			return "the draft was submitted for review by an admin or a maintainer of the feature rather than committed, so this folder is NOT live", created, true, notes, nil
 		}
 		return published.Detail, created, false, notes, nil
+	default:
+		return "", 0, false, nil, fmt.Errorf("apply has no arm for folder kind %q", f.Kind.Name)
 	}
 }
 

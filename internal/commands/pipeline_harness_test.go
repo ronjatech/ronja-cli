@@ -27,8 +27,9 @@ import (
 //     error, where CheckoutWorkflow and the data app's simply return the draft.
 //     Modelled, because the whole reason push reads GET :id/draft first is that
 //     the alternative is a 400.
-//  2. A SYNC BUILDS. The 200 means "accepted", every outcome is recorded on the
-//     ROW, and a live table whose rebuild FAILED stays `ready` and goes on
+//  2. A SYNC BUILDS. The 200 means the table is building, not that the build
+//     succeeded: every outcome is recorded on the ROW, and a live table whose
+//     rebuild FAILED stays `ready` and goes on
 //     serving its previous data — the trap buildVerdict exists to decode.
 //  3. buildVerdict IS ONLY ON THE SINGLE-ROW GET. GET :id/draft goes through
 //     toTableView, which does not compute it. That is why the CLI reads a draft's
@@ -110,6 +111,10 @@ type fakePipelineInstance struct {
 	// Modelled because it is the state an interrupted push leaves behind: Ctrl-C
 	// stops the CLI listening, never the build.
 	syncBusy map[string]int
+	// claimOnSync answers a sync with the row already `building`, landed by the
+	// next GET of it: the server's contract since a build is claimed before the
+	// request is answered. Off, a sync lands the build before it answers.
+	claimOnSync bool
 
 	// stateAfterRead runs ONCE, immediately after GET :id/draft has been served,
 	// and is how a test opens the window layer 1 exists to close: the CLI has
@@ -895,9 +900,10 @@ func (f *fakePipelineInstance) serveModel(w http.ResponseWriter, r *http.Request
 		withClaim := *row
 		withClaim.ManagedBy = f.managed.managedBy("table", row.ID, row.ParentModelID)
 		f.writeRowWithCatalog(w, &withClaim)
-		// A row left `building` — which only a refused sync does here — lands on
-		// the read that watched it. Reported first and landed after, so the caller
-		// that asked BECAUSE it was refused sees the build it was told about.
+		// A row left `building` — by a refused sync, or any sync under
+		// claimOnSync — lands on the read that watched it. Reported first and
+		// landed after, so the caller that asked BECAUSE it was refused sees the
+		// build it was told about.
 		if row.Status == api.TableStatusBuilding {
 			f.synced[id] = true
 			f.applyBuildOutcome(id)
@@ -1083,7 +1089,11 @@ func (f *fakePipelineInstance) serveSync(w http.ResponseWriter, id string) {
 	// Cleared at the start of every rebuild, so a present error always describes
 	// the LATEST build.
 	delete(f.buildErr, id)
-	f.applyBuildOutcome(id)
+	if f.claimOnSync {
+		row.Status = api.TableStatusBuilding
+	} else {
+		f.applyBuildOutcome(id)
+	}
 	row.UpdatedAt = row.UpdatedAt.Add(time.Minute)
 	writeJSON(w, nil)
 }

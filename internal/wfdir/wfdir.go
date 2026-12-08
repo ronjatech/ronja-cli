@@ -92,6 +92,11 @@ const (
 	// Many-resource like KindPipeline, and refused by the single-id helpers for
 	// the same reason.
 	KindAutomation = "automation"
+
+	// KindAgent is a folder of Saved Agents: per Agent a `<name>.json` settings
+	// file and a `<name>.md` prompt beside it. Many-resource, keyed by the
+	// settings file, like KindAutomation.
+	KindAgent = "agent"
 )
 
 // Kind is the resource a synced folder describes, plus the rules that differ
@@ -133,9 +138,8 @@ type Kind struct {
 	// Empty for workflows: a Python folder has no conventional build output, and
 	// excluding a directory nobody has would only be a rule to trip over. A data
 	// app is a TSX folder, where node_modules/ and dist/ are ordinary — and where
-	// their absence from this list is expensive, because the server caps an app
-	// at 100 files and would reject the push late, by count, naming nothing
-	// useful.
+	// their absence from this list is expensive: they would count against the
+	// organization's limit on an app's files, and the refusal names no file.
 	SkipDirs []string
 	// SyncExt, when non-empty, is the ONE file extension a folder of this kind
 	// synchronises; every other file in it is ignored, silently, so the folder
@@ -263,6 +267,22 @@ var (
 		SkipDirs: []string{"node_modules", "dist", "build"},
 		SyncExt:  ".json",
 	}
+
+	// AgentKind is a folder of Saved Agents. Its rows are the .json settings
+	// files; each one's prompt is the .md file of the same stem, read beside it
+	// (the commands package pairs them), so SyncExt stays the address's
+	// extension. SkipDirs for AutomationKind's reason.
+	//
+	// Command is `ronja sync`: an Agent has no command group of its own, and
+	// `ronja sync pull` is its pull. Every message that would name another verb
+	// of a kind's group says the Agent's own remedy instead.
+	AgentKind = Kind{
+		Name:     KindAgent,
+		Label:    "Agent",
+		Command:  "ronja sync",
+		SkipDirs: []string{"node_modules", "dist", "build"},
+		SyncExt:  ".json",
+	}
 )
 
 // The workflow languages a folder may declare. An ABSENT `language` is python,
@@ -271,6 +291,18 @@ const (
 	LanguagePython = "python"
 	LanguageJS     = "js"
 )
+
+// LabelWithArticle is Label after its indefinite article: "a workflow", "an
+// Agent".
+func (k Kind) LabelWithArticle() string { return WithArticle(k.Label) }
+
+// WithArticle is a noun after its indefinite article: "a table", "an agent".
+func WithArticle(noun string) string {
+	if noun != "" && strings.ContainsRune("AEIOUaeiou", rune(noun[0])) {
+		return "an " + noun
+	}
+	return "a " + noun
+}
 
 // ForManifest is the kind a folder of this kind is synced as once its manifest
 // is known: a workflow manifest declaring js is WorkflowJSKind, and everything
@@ -483,13 +515,10 @@ func underPath(root, path string) bool {
 }
 
 // Hash is the content fingerprint used everywhere in this package: sha256 over
-// the raw bytes, hex-encoded.
-//
-// The remote side has no hash of its own (workflow_files carries only content
-// and timestamps), so the CLI hashes the `content` string it receives with
-// exactly this function. Local and remote fingerprints are therefore comparable
-// by construction — as long as both sides hash BYTES, which is why this takes a
-// []byte and the string form converts rather than the other way round.
+// the raw bytes, lowercase hex. ⚠️ It must stay byte-identical to the server's
+// rworkflow.ContentSHA256: push sends these as baseSha256 preconditions, so any
+// drift answers every push with a 409. It takes a []byte because both sides
+// hash BYTES, never characters.
 func Hash(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])

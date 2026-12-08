@@ -130,6 +130,8 @@ type pipelinePublishResult struct {
 	// ManagedInGit is every table or metric this command read whose `managedBy` names a
 	// repository folder other than this one (managed_notice.go).
 	ManagedInGit []managedNotice `json:"managedInGit,omitempty"`
+	// folderLine is Error with its draft count followed by the drafts it counts.
+	folderLine string
 }
 
 // pipelinePublishedMetric is what happened to one metric file's draft.
@@ -461,6 +463,10 @@ func runPipelinePublish(ctx context.Context, f *folder, args []string, noRequest
 	}
 	if len(problems) > 0 {
 		result.Error = strings.Join(problems, ", and ")
+		if failed > 0 {
+			problems[0] = namedFailures(problems[0], result.notPublished())
+			result.folderLine = strings.Join(problems, ", and ")
+		}
 		// Every commit landed and only the checks after them did not: typed, so a
 		// caller can tell "the SQL is live, the checks are not" from a commit
 		// that failed.
@@ -1356,8 +1362,9 @@ func printPipelinePublishReport(r *pipelinePublishResult) {
 	}
 }
 
-// failedFiles are the files behind the summary's problem counts.
-func (r *pipelinePublishResult) failedFiles() []failedFile {
+// notPublished are the files behind the count "N of M draft(s) were not
+// published".
+func (r *pipelinePublishResult) notPublished() []failedFile {
 	var out []failedFile
 	for _, file := range r.Files {
 		if file.Outcome == pushOutcomeRefused || file.Outcome == outcomeConflict {
@@ -1369,6 +1376,12 @@ func (r *pipelinePublishResult) failedFiles() []failedFile {
 			out = append(out, failedFile{metric.Path, metric.Error})
 		}
 	}
+	return out
+}
+
+// failedFiles are the files behind the summary's problem counts.
+func (r *pipelinePublishResult) failedFiles() []failedFile {
+	out := r.notPublished()
 	for _, checks := range r.Checks {
 		if checks.failed() {
 			out = append(out, failedFile{checks.Path, checksFailureReason(checks)})

@@ -9,8 +9,8 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/markers"
 )
 
-// syncReasonFolderMissing — in an organization whose files are in Folders,
-// the workflow saves into a folder its publish would refuse and the deploy
+// syncReasonFolderMissing — the workflow saves into a folder its publish would
+// refuse and the deploy
 // cannot create: one validate cannot resolve (a gone Folder id, an ambiguous
 // feature address), or an existing Folder the caller may not grant add on. A
 // Folder missing by name is created by the apply instead.
@@ -18,16 +18,15 @@ import (
 const syncReasonFolderMissing = "folder_missing"
 
 // boundFolder answers the alias a folder write source binds folder target t
-// to here: bound to its normalized path, or, once the organization's files are
-// in Folders, to its Folder's id or to a path it is at or below, compared
-// segment by segment as the server names folders (case-insensitively, a
-// Folder's id exactly), so a bind of "Sales:/" admits a write anywhere in that
-// Folder. Of several such binds the deepest answers.
+// to here: bound to its normalized path, to its Folder's id or to a path it is
+// at or below, compared segment by segment as the server names folders
+// (case-insensitively, a Folder's id exactly), so a bind of "Sales:/" admits a
+// write anywhere in that Folder. Of several such binds the deepest answers.
 func (a writeAuthority) boundFolder(t api.ValidateWriteTarget, path string) (string, bool) {
 	if path == "" {
 		return "", false
 	}
-	if alias, ok := a.boundAs(markers.KindFolder, path); ok || !inFolders(t) {
+	if alias, ok := a.boundAs(markers.KindFolder, path); ok {
 		return alias, ok
 	}
 	if t.TargetID != "" {
@@ -76,13 +75,6 @@ func folderPathWithin(segs, bound []string) bool {
 
 func isFolderID(segment string) bool {
 	return strings.HasPrefix(segment, "fld-") || strings.HasPrefix(segment, "folder-")
-}
-
-// inFolders reports whether validate resolved folder target t to a Folder or
-// refused it as one, which it does only in an organization whose files are in
-// Folders.
-func inFolders(t api.ValidateWriteTarget) bool {
-	return t.TargetFeatureID != "" || t.Missing || t.Refusal != ""
 }
 
 // refuseRefusedFolders refuses a workflow that saves into a folder its publish

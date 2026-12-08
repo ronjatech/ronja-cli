@@ -126,6 +126,14 @@ func (f *folder) addressUnitsOnDisk() (map[string]string, error) {
 		for p := range enumeration.Files {
 			out[p] = wfdir.AddressAutomation
 		}
+	case wfdir.KindAgent:
+		enumeration, err := wfdir.Enumerate(f.Root, wfdir.AgentKind)
+		if err != nil {
+			return nil, err
+		}
+		for p := range enumeration.Files {
+			out[p] = wfdir.AddressAgent
+		}
 	}
 	return out, nil
 }
@@ -137,6 +145,8 @@ func (f *folder) boundAddress(kind, p string) string {
 		return f.Binding.Tables[p]
 	case wfdir.AddressAutomation:
 		return f.Binding.Automations[p]
+	case wfdir.AddressAgent:
+		return f.Binding.Agents[p]
 	case wfdir.AddressMetric:
 		id, _, _ := f.live(f.State.For(f.Baseline())).metricSeen(p)
 		return id
@@ -326,6 +336,9 @@ func (f *folder) rekeyAddress(op addressOp) {
 		case wfdir.AddressAutomation:
 			delete(b.Automations, op.from)
 			b.Automations[op.to] = op.id
+		case wfdir.AddressAgent:
+			delete(b.Agents, op.from)
+			b.Agents[op.to] = op.id
 		}
 	})
 	f.carryNameBaseline(op)
@@ -397,6 +410,7 @@ func (f *folder) dropAddress(op addressOp) {
 	f.editBinding(func(b *wfdir.Binding) {
 		delete(b.Tables, op.from)
 		delete(b.Automations, op.from)
+		delete(b.Agents, op.from)
 	})
 }
 
@@ -408,12 +422,16 @@ func (f *folder) editBinding(edit func(*wfdir.Binding)) {
 	b := f.Binding
 	b.Tables = copyMap(b.Tables)
 	b.Automations = copyMap(b.Automations)
+	b.Agents = copyMap(b.Agents)
 	edit(&b)
 	if len(b.Tables) == 0 {
 		b.Tables = nil
 	}
 	if len(b.Automations) == 0 {
 		b.Automations = nil
+	}
+	if len(b.Agents) == 0 {
+		b.Agents = nil
 	}
 	f.Binding = b
 	if f.Stack == "" && f.Bound {

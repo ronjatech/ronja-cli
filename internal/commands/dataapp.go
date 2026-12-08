@@ -102,17 +102,13 @@ production without either overwriting the other's binding.`,
 // store_files.go. Checked locally so a folder that cannot be pushed says so
 // before the first request rather than failing part-way through a sync.
 //
-// The COUNT and TOTAL caps matter more here than they would for a workflow: a
-// TSX folder plausibly contains node_modules/ or dist/, and while wfdir excludes
-// those by name, an author who keeps generated output somewhere else would
-// otherwise discover the 100-file ceiling on request 101 — half a push in, with
-// the server reporting a count and naming nothing.
+// The total matters more than for a workflow: generated output that wfdir does
+// not exclude by name would otherwise hit the cap half a push in. The number of
+// files is the organization's: refuseAppFilesOverLimit.
 const (
 	// appMaxFileBytes is rdataapp.maxFileContentBytes. Larger than a workflow's:
 	// a bundled component with inline SVG is legitimately big.
 	appMaxFileBytes = 5 * 1024 * 1024
-	// appMaxFiles is rdataapp.maxFilesPerApp.
-	appMaxFiles = 100
 	// appMaxTotalBytes is rdataapp.maxTotalBytesPerApp.
 	appMaxTotalBytes = 50 * 1024 * 1024
 )
@@ -124,10 +120,6 @@ const (
 func checkAppPushable(files map[string]string) error {
 	if err := checkPushable(files, wfdir.DataAppKind, appMaxFileBytes); err != nil {
 		return err
-	}
-	if len(files) > appMaxFiles {
-		return fmt.Errorf("this folder has %d files and a data app holds at most %d.\n  The usual cause is generated output or a dependency tree that is not excluded by name — check `ronja app status`, which lists everything being skipped, and move what is left out of the folder",
-			len(files), appMaxFiles)
 	}
 	total := 0
 	for _, content := range files {

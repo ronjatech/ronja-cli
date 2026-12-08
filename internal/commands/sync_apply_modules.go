@@ -63,7 +63,7 @@ func sharedModuleWarnings(planned []plannedFolder) []syncApplyWarning {
 
 // modulePinNote is when a published module reaches a workflow that imports it:
 // a draft save pins the module's current version, and a workflow's publish
-// freezes the pin (claude/primitives/MODULE.md, "Version pinning").
+// freezes the pin.
 const modulePinNote = "A workflow runs the module version it was last published with: it picks a new version up when a draft of it is next saved, and runs it once that workflow is published again"
 
 // moduleUnchangedIn reports that a module folder's line says the run publishes

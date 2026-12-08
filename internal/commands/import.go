@@ -148,6 +148,9 @@ type featureImport struct {
 	// role floor of a table or metric claim). False plans every derived table
 	// and metric as a data source rather than a pipeline row.
 	admin bool
+	// kinds is the kinds the server records a repository folder's rows of
+	// (GET /managed); nil is an older server that named none.
+	kinds []string
 
 	// space is the Space every folder's stack records, nil in the
 	// organization's default Space.
@@ -316,12 +319,13 @@ func (imp *featureImport) plan() error {
 	}
 
 	// 2. Claims FIRST: a row another folder manages is never imported.
-	claims, err := imp.client.ListManaged(imp.ctx, imp.feature.ID, "")
+	state, err := imp.client.ReadManaged(imp.ctx, imp.feature.ID, "")
 	if err != nil {
 		return fmt.Errorf("read which rows of %s are already managed (GET /managed): %w", imp.feature.ID, err)
 	}
+	imp.kinds = state.Kinds
 	claimed := map[string]api.ManagedClaim{}
-	for _, c := range claims {
+	for _, c := range state.Claims {
 		if c.ResourceID != "" {
 			claimed[c.ResourceID] = c
 		}
@@ -355,8 +359,9 @@ func (imp *featureImport) plan() error {
 	featureSlug := wfdir.Slug(imp.feature.Name, "feature")
 	pipeline := newImportFolder(wfdir.PipelineKind, "pipelines/"+featureSlug, imp.base)
 	automations := newImportFolder(wfdir.AutomationKind, "automations/"+featureSlug, imp.base)
+	agents := newImportFolder(wfdir.AgentKind, "agents/"+featureSlug, imp.base)
 	used := map[string]map[string]bool{"workflows": {}, "apps": {}, "modules": {}}
-	automationFiles := map[string]bool{}
+	automationFiles, agentFiles := map[string]bool{}, map[string]bool{}
 	var tableItems []*api.TableListItem
 	var single []*importFolder
 
@@ -388,6 +393,9 @@ func (imp *featureImport) plan() error {
 		case api.RefKindAutomation:
 			address := uniqueSegment(automationFiles, wfdir.Slug(res.Name, "automation"), ".json")
 			automations.rows = append(automations.rows, &importRow{res: res, folder: automations, address: address})
+		case api.RefKindAgent:
+			address := uniqueSegment(agentFiles, wfdir.Slug(res.Name, "agent"), ".json")
+			agents.rows = append(agents.rows, &importRow{res: res, folder: agents, address: address})
 		}
 	}
 
@@ -450,8 +458,22 @@ func (imp *featureImport) plan() error {
 		automations.seedTaken()
 		imp.folders = append(imp.folders, automations)
 	}
+	if len(agents.rows) > 0 {
+		agents.agents = map[string]*api.Agent{}
+		for _, row := range agents.rows {
+			agent, err := imp.client.GetAgent(imp.ctx, row.res.ID)
+			if err != nil {
+				return fmt.Errorf("read Agent %s (%s): %w", row.res.ID, row.res.Name, err)
+			}
+			if agent.Lifecycle != "" && agent.Lifecycle != api.AgentLifecycleLive {
+				return fmt.Errorf("Agent %s (%s) is %s, not live, so the inventory should not have listed it and nothing a folder holds can stand for it; nothing was written", row.res.ID, row.res.Name, agent.Lifecycle)
+			}
+			agents.agents[row.address] = agent
+		}
+		imp.folders = append(imp.folders, agents)
+	}
 	if len(imp.folders) == 0 {
-		return fmt.Errorf("%q holds nothing a folder can carry — no derived table, metric, workflow, data app, module or automation that is not already managed by another folder", imp.feature.Name)
+		return fmt.Errorf("%q holds nothing a folder can carry — no derived table, metric, workflow, data app, module, automation or Agent that is not already managed by another folder", imp.feature.Name)
 	}
 
 	// 3. The address map, then the portability pass over every folder.
@@ -490,6 +512,11 @@ func (imp *featureImport) skipReason(res api.ReferenceResource) string {
 			// address into it would dangle. Planned as a data source instead,
 			// wherever it is referenced.
 			return importReasonNeedsAdmin
+		}
+		return ""
+	case api.RefKindAgent:
+		if !slices.Contains(imp.kinds, api.RefKindAgent) {
+			return notImportedKindReason(res.Kind)
 		}
 		return ""
 	case api.RefKindWorkflow, api.RefKindDataApp, api.RefKindModule, api.RefKindAutomation:
@@ -545,7 +572,7 @@ func notImportedTableReason(res api.ReferenceResource) string {
 func notImportedKindReason(kind string) string {
 	switch kind {
 	case api.RefKindAgent:
-		return "a saved agent is not a kind the tree carries (no folder holds one) — where the tree's code names it, it is a data source bound in this stack"
+		return "this server does not record a repository folder's Agents (it is older than this ronja), so no folder holds one — where the tree's code names it, it is a data source bound in this stack"
 	case api.RefKindNote:
 		return "a note is not a kind the tree carries (no folder holds one) — where the tree's code names it, it is a data source bound in this stack"
 	case api.RefKindSecret:
@@ -606,6 +633,8 @@ func (imp *featureImport) fetchSingle(f *importFolder) error {
 			return err
 		}
 		f.module = mod
+	default:
+		return fmt.Errorf("import has no single-row read for folder kind %q", f.Kind.Name)
 	}
 	return nil
 }
@@ -723,8 +752,10 @@ func (imp *featureImport) writeFolder(f *importFolder, root string) error {
 		return err
 	case wfdir.KindAutomation:
 		return imp.writeAutomations(f, root, hooks)
+	case wfdir.KindAgent:
+		return imp.writeAgents(f, root, hooks)
 	}
-	return fmt.Errorf("no writer for a %s folder", f.Kind.Label)
+	return fmt.Errorf("no writer for %s folder", f.Kind.LabelWithArticle())
 }
 
 // importStagingPrefix names the hidden directories an import writes into

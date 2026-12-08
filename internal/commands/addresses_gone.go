@@ -56,6 +56,11 @@ func (f *folder) goneAddresses() ([]goneAddress, error) {
 			bound[p] = goneAddress{Path: p, Kind: wfdir.AddressAutomation, ID: id}
 		}
 	}
+	for p, id := range f.Binding.Agents {
+		if id != "" {
+			bound[p] = goneAddress{Path: p, Kind: wfdir.AddressAgent, ID: id}
+		}
+	}
 	if f.Kind.Name == wfdir.KindPipeline {
 		var metricPaths []string
 		if f.Stack != "" {

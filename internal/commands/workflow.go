@@ -675,6 +675,9 @@ func folderRootHere(kind wfdir.Kind) (string, error) {
 	root, err := wfdir.FindRoot(cwd)
 	if err != nil {
 		if errors.Is(err, wfdir.ErrNoManifest) {
+			if !kindHasOwnVerbs(kind) {
+				return "", fmt.Errorf("no %s here or in any parent directory — run this inside a folder `ronja import feature` wrote", wfdir.ManifestName)
+			}
 			return "", fmt.Errorf("no %s here or in any parent directory — run this inside a folder created by `%s clone` or `%s init`",
 				wfdir.ManifestName, kind.Command, kind.Command)
 		}

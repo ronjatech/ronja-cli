@@ -96,7 +96,7 @@ func StructuralExclusion(path string, kind Kind) string {
 		}
 		for _, skip := range kind.SkipDirs {
 			if seg == skip {
-				return fmt.Sprintf("%s/ is dependency or build output, which a %s never holds", skip, kind.Label)
+				return fmt.Sprintf("%s/ is dependency or build output, which %s never holds", skip, kind.LabelWithArticle())
 			}
 		}
 	}
@@ -122,7 +122,7 @@ func NotSyncable(path string, kind Kind) string {
 		return reason
 	}
 	if !kind.Syncable(path) {
-		return fmt.Sprintf("a %s folder syncs %s files and ignores everything else", kind.Label, kind.SyncExt)
+		return fmt.Sprintf("%s folder syncs %s files and ignores everything else", kind.LabelWithArticle(), kind.SyncExt)
 	}
 	return ""
 }

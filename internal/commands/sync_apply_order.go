@@ -39,6 +39,11 @@ import (
 //     - PASS TWO: every workflow's code is written and published. A
 //     `{{ workflow }}` marker then always names a row that exists, so a run
 //     edge needs no order at all — A→B→A included;
+//     - Agents, in the order their references to each other's rows impose
+//     (agentFolderOrder); an Agent binds only rows that exist, so a
+//     reference to a row the run creates must point to an earlier group or
+//     an earlier Agent, and one to a later group is refused before anything
+//     is written (address_applies_later);
 //     - data apps, then automations: nothing a pipeline or a workflow writes
 //     names either, and everything they name exists by now.
 //
@@ -125,29 +130,114 @@ func (p *plannedFolder) tableReadRoots() []string {
 	return out
 }
 
+// applyGroups are the planned folders' indexes, by the group they run in.
+type applyGroups struct {
+	modules, pipelines, workflows, agents, apps, automations, rest []int
+}
+
+// applyGroupRank is each kind's place in the run order.
+var applyGroupRank = map[string]int{
+	wfdir.KindModule: 0, wfdir.KindPipeline: 1, wfdir.KindWorkflow: 2,
+	wfdir.KindAgent: 3, wfdir.KindDataApp: 4, wfdir.KindAutomation: 5,
+}
+
 // applySequence is the order the planned folders run in, as groups: modules;
-// pipelines in build order; workflows; data apps; automations; and the rest
-// (folders ruled out before they loaded, whose lines are already final). Within
-// a group, path order. A cycle of cross-folder table reads refuses every
-// pipeline on it.
-func applySequence(planned []plannedFolder) (modules, pipelines, workflows, apps, automations, rest []int) {
+// pipelines in build order; workflows; Agents in reference order; data apps;
+// automations; and the rest (folders ruled out before they loaded, whose lines
+// are already final). Within a group, path order. A cycle of cross-folder table
+// reads refuses every pipeline on it, and one of Agent references every Agent
+// folder on it; a reference to a row a later group creates refuses its folder.
+func applySequence(planned []plannedFolder) applyGroups {
+	var g applyGroups
 	for i := range planned {
 		switch planned[i].line.Kind {
 		case wfdir.KindModule:
-			modules = append(modules, i)
+			g.modules = append(g.modules, i)
 		case wfdir.KindPipeline:
-			pipelines = append(pipelines, i)
+			g.pipelines = append(g.pipelines, i)
 		case wfdir.KindWorkflow:
-			workflows = append(workflows, i)
+			g.workflows = append(g.workflows, i)
+		case wfdir.KindAgent:
+			g.agents = append(g.agents, i)
 		case wfdir.KindDataApp:
-			apps = append(apps, i)
+			g.apps = append(g.apps, i)
 		case wfdir.KindAutomation:
-			automations = append(automations, i)
+			g.automations = append(g.automations, i)
 		default:
-			rest = append(rest, i)
+			g.rest = append(g.rest, i)
 		}
 	}
-	return modules, pipelineBuildOrder(planned, pipelines), workflows, apps, automations, rest
+	refuseLaterAddresses(planned)
+	g.pipelines = pipelineBuildOrder(planned, g.pipelines)
+	g.agents = agentFolderOrder(planned, g.agents)
+	return g
+}
+
+// agentFolderOrder orders the Agent folders so one naming another's new Agent
+// runs after it (Kahn, ties by path), and refuses every folder left on a
+// cycle.
+func agentFolderOrder(planned []plannedFolder, agents []int) []int {
+	in := map[int]bool{}
+	for _, i := range agents {
+		in[i] = true
+	}
+	after := map[int][]int{}
+	needs := map[int]int{}
+	for _, i := range agents {
+		if planned[i].f == nil {
+			continue
+		}
+		seen := map[int]bool{}
+		for _, d := range planned[i].pending {
+			j := pendingTarget(planned, d)
+			if j < 0 || !in[j] || j == i || seen[j] || planned[j].f == nil {
+				continue
+			}
+			seen[j] = true
+			after[j] = append(after[j], i)
+			needs[i]++
+		}
+	}
+	var order, ready []int
+	for _, i := range agents {
+		if planned[i].f != nil && needs[i] == 0 {
+			ready = append(ready, i)
+		}
+	}
+	done := map[int]bool{}
+	for len(ready) > 0 {
+		sort.Ints(ready)
+		i := ready[0]
+		ready = ready[1:]
+		order = append(order, i)
+		done[i] = true
+		for _, k := range after[i] {
+			needs[k]--
+			if needs[k] == 0 {
+				ready = append(ready, k)
+			}
+		}
+	}
+	var cycle []string
+	for _, i := range agents {
+		if planned[i].f != nil && !done[i] {
+			cycle = append(cycle, planned[i].line.Path)
+		}
+	}
+	for _, i := range agents {
+		if planned[i].f != nil && !done[i] {
+			p := &planned[i]
+			p.line.Verdict, p.line.Reason = verdictRefused, syncReasonCyclicDependency
+			p.line.Detail = fmt.Sprintf("these Agent folders name each other's new Agents in a loop (%s), so there is no order to create them in — one of the references has to go, and can be added once both exist", strings.Join(cycle, ", "))
+			p.f = nil
+		}
+	}
+	for _, i := range agents {
+		if !done[i] {
+			order = append(order, i)
+		}
+	}
+	return order
 }
 
 // pipelineBuildOrder orders the pipeline folders so a folder reading another's

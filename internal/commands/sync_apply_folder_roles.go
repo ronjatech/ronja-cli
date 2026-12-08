@@ -195,7 +195,7 @@ func noteWorkflowFolderRoles(ctx context.Context, plan *plannedFolder) {
 // roles nobody was shown. A line refused for another reason deploys nothing,
 // so it keeps its verdict and the reason is added to what it says.
 func unknownFolderRoles(line *syncApplyFolderReport, reason, detail string) {
-	passable := line.Verdict == verdictRefused && line.Reason == syncReasonDraftOpen && len(line.Units) == 1 && line.Units[0].Draft != nil
+	passable := heldOnlyByOwnDrafts(*line) != nil
 	if line.Verdict == verdictApplied || passable {
 		line.Verdict, line.Reason, line.Detail = verdictUnknown, reason, detail
 		return

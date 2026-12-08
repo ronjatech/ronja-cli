@@ -272,6 +272,7 @@ func TestRunGateAdmitsAnAddressDependency(t *testing.T) {
 	f := gateFolder()
 	f.Manifest.Dependencies["peer"] = wfdir.Dependency{Kind: markers.KindWorkflow, From: "../peer"}
 	f.addressBind = map[string]string{"peer": "workflow-peer"}
+	f.addressEdges = []addressEdge{{Alias: "peer", Kind: markers.KindWorkflow, ID: "workflow-peer"}}
 	// A nil client: an address dependency must be decided without a request.
 	if err := gateRunEdges(context.Background(), nil, f, []runEdge{{Where: "main.py:1", Kind: markers.KindWorkflow, ID: "workflow-peer"}}); err != nil {
 		t.Fatalf("a run of a row this repository manages was refused: %v", err)
