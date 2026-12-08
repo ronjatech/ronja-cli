@@ -7,8 +7,8 @@
 // part that changes only on reinstall stays small. The worker holds no Ronja
 // access: its key opens only the outpost's own routes.
 //
-// It talks only to the server, over HTTPS, and never imports internal/api,
-// whose client carries a person's Ronja credential.
+// It talks only to the server and the relays, over HTTPS, and never imports
+// internal/api, whose client carries a person's Ronja credential.
 package outpost
 
 import (

@@ -310,6 +310,9 @@ func printContext(resolved *config.Resolved, me *api.Me, authErr error, policy *
 		fmt.Fprintf(out, "It expires %s — re-run `%s` to renew.\n", when, renew)
 	}
 
+	fmt.Fprintf(out, "\n## When something is not working\n\n")
+	fmt.Fprintf(out, "Start with `ronja alerts --feature <feature-id>`: what has gone wrong there, now and before.\n")
+
 	fmt.Fprintf(out, "\n## Reference\n\n")
 	for _, d := range docPaths {
 		fmt.Fprintf(out, "    %-44s %s\n", resolved.URL+d.path, d.what)

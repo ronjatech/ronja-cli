@@ -56,6 +56,13 @@
 //     id: if a workflow prep ever starts inlining file URLs, the id is
 //     organization-scoped and the family belongs in the table below.
 //
+// `{{ outpost('outpost-…') }}` names an organization's outpost by id, so it is
+// alias-eligible in principle, and it is left out on purpose: only an Admin
+// adds one, through a save that checks the outpost, and another organization
+// refuses the literal id at save ("no outpost … in this organization"), so a
+// folder carrying it fails loudly rather than binding the wrong row. Mirroring
+// it means a dependency kind and `ronja bind` support, a change of its own.
+//
 // # A dependency kind is not always a marker family
 //
 // The two coincided until automations. An automation is a JSON document whose

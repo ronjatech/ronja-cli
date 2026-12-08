@@ -133,6 +133,10 @@ nfpms:
     homepage: https://ronja.tech/
     description: Links a machine in your network to Ronja as an outpost, run as a systemd service.
     license: Apache-2.0
+    # Written by `go run ./internal/outpost/notices`; a test keeps it current.
+    contents:
+      - src: packaging/outpost/THIRD_PARTY_NOTICES.txt
+        dst: /usr/share/doc/ronja-outpost/THIRD_PARTY_NOTICES.txt
     scripts:
       preremove: packaging/preremove.sh
 
@@ -250,6 +254,10 @@ release:
   extra_files:
     - glob: "{{ .Env.OUTPOST_RELEASE_FILE }}"
       name_template: outpost-release.txt
+    # The bare ronja-outpost program carries no files, so its notices sit
+    # beside it in a release that carries it. An empty glob adds nothing.
+    - glob: '{{ if eq .Env.OUTPOST_IN_RELEASE "true" }}packaging/outpost/THIRD_PARTY_NOTICES.txt{{ end }}'
+      name_template: ronja-outpost_THIRD_PARTY_NOTICES.txt
   # Mark `-rc`/`-beta` builds as prereleases on GitHub. The default is false,
   # which would show a release candidate as the repo's "Latest release" — the
   # thing anyone landing on the releases page downloads by hand.

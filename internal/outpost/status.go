@@ -56,6 +56,20 @@ func printStatus(out io.Writer, cfg *Config, service string, st State, u updateS
 	if st.LastError != "" {
 		fmt.Fprintf(out, "Last error:   %s (%s)\n", st.LastError, st.UpdatedAt.Local().Format("2006-01-02 15:04"))
 	}
+	for i, r := range st.Relays {
+		label := "Relays:      "
+		if i > 0 {
+			label = "             "
+		}
+		held := "held"
+		switch {
+		case !r.Held && r.Error != "":
+			held = "not held: " + r.Error
+		case !r.Held:
+			held = "connecting"
+		}
+		fmt.Fprintf(out, "%s %s: %s\n", label, r.Host, held)
+	}
 	for i, line := range cfg.Reach.Describe() {
 		label := "May reach:   "
 		if i > 0 {

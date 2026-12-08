@@ -42,6 +42,8 @@ type Worker struct {
 	Versions string
 	// RequestPath is where ronja-outpost update leaves its request.
 	RequestPath string
+	// Network is the outpost's tunnel; nil holds none.
+	Network *Network
 
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) bool
@@ -103,6 +105,9 @@ func (w *Worker) Run(ctx context.Context) error {
 	if st.Revoked {
 		return ErrRevoked
 	}
+	if w.Network != nil {
+		defer w.Network.Close()
+	}
 	requested := w.requested()
 	failures := 0
 	for {
@@ -114,6 +119,9 @@ func (w *Worker) Run(ctx context.Context) error {
 			Checks:        RunChecks(ctx, w.Config.Reach),
 			SelfUpdate:    w.selfUpdate(),
 			FailedVersion: w.failedVersion(now()),
+		}
+		if w.Network != nil {
+			r.Tunnels = w.Network.Tunnels()
 		}
 		rctx, cancel := context.WithTimeout(ctx, reportTimeout)
 		ans, err := w.Client.Report(rctx, w.Config.OutpostID, w.Keys.Outpost, r)
@@ -132,6 +140,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			failures = 0
 			st.LastReportAt, st.Confirmed, st.Revoked, st.LastError, st.Checks = &at, ans.Confirmed, ans.Revoked, "", r.Checks
 			wait = jitter(ReportEvery, 0.1)
+			w.applyNetwork(ans, &st)
 		}
 		// The report is saved first: it is what keeps this release on trial.
 		_ = saveState(w.StatePath, st)
@@ -173,6 +182,23 @@ func (w *Worker) Run(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// applyNetwork holds the relays the answer names while the outpost is
+// confirmed and not revoked, and none otherwise. A failed report changes
+// nothing: a server outage drops no tunnel.
+func (w *Worker) applyNetwork(ans ReportAnswer, st *State) {
+	if w.Network == nil {
+		return
+	}
+	relays := ans.Relays
+	if !ans.Confirmed || ans.Revoked {
+		relays = nil
+	}
+	if err := w.Network.Set(relays, ans.PassKey); err != nil {
+		st.LastError = "the tunnel: " + err.Error()
+	}
+	st.Relays = w.Network.Relays()
 }
 
 // backoffDelay is the wait after the n-th failure in a row: 10 s doubling to

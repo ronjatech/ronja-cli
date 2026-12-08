@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Windows installer for ronja-outpost (WiX 5). It puts the program in
-  Program Files and runs `ronja-outpost install`, which links the machine,
+  The Windows installer for ronja-outpost (WiX 5). It puts the program and
+  its third-party notices in Program Files and runs `ronja-outpost install`, which links the machine,
   seals the keys and registers the service; uninstalling runs
   `ronja-outpost uninstall`. Built by cli_release.yml (job msi) and tested by
   cli_test.yml (job outpost-windows):
@@ -36,11 +36,15 @@
         <Component Id="OutpostExe" Guid="8E2A4C61-7B3F-4D9E-A1C5-0F6B2D8E3A47">
           <File Id="OutpostExe" Source="$(ExePath)" Name="ronja-outpost.exe" KeyPath="yes" />
         </Component>
+        <Component Id="OutpostNotices" Guid="3C7D1E52-9A4B-4F86-B2D0-6E1A8F5C9B23">
+          <File Id="OutpostNotices" Source="packaging\outpost\THIRD_PARTY_NOTICES.txt" Name="THIRD_PARTY_NOTICES.txt" KeyPath="yes" />
+        </Component>
       </Directory>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Ronja Outpost">
       <ComponentRef Id="OutpostExe" />
+      <ComponentRef Id="OutpostNotices" />
     </Feature>
 
     <!-- The service holds the program open, so it stops before files change. -->

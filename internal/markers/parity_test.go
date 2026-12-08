@@ -200,9 +200,10 @@ func TestWritePatternParity(t *testing.T) {
 // Each reason is the short form of one in the package doc; that doc is where the
 // argument lives.
 var excludedServerPatterns = map[string]string{
-	"writeMarkerPattern": "a bare name is an auto-created OUTPUT table, not a reference — mirrored on its own as writePattern (writes.go), read only for declared write targets and outputs",
-	"fileMarkerPattern":  "the first argument is a store-relative folder PATH, never an id",
-	"FileURLPattern":     "resolved only on the session runPython path; a workflow never inlines it",
+	"writeMarkerPattern":   "a bare name is an auto-created OUTPUT table, not a reference — mirrored on its own as writePattern (writes.go), read only for declared write targets and outputs",
+	"fileMarkerPattern":    "the first argument is a store-relative folder PATH, never an id",
+	"FileURLPattern":       "resolved only on the session runPython path; a workflow never inlines it",
+	"outpostMarkerPattern": "an outpost id, added only by an Admin; another organization refuses the literal id at save, so a folder fails loudly — see the package doc",
 	// Not a family at all — the two below are other readings of markers this
 	// package already knows about, and mirroring either would double-report.
 	"genericMarkerPattern": "the verb-agnostic scanner behind RejectMarkersInsideStrings, not a family",

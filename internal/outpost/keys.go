@@ -13,8 +13,8 @@ import (
 )
 
 // Keys are the two keys an outpost makes on its machine at install: the
-// outpost key, which signs its requests, and the network key, whose public
-// half the server pins for the tunnel (only sent, not yet used).
+// outpost key, which signs its requests, and the network key: its identity at
+// the relays and its WireGuard key, whose public half the server pins.
 type Keys struct {
 	Outpost ed25519.PrivateKey
 	Network *ecdh.PrivateKey

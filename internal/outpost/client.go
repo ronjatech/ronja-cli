@@ -224,6 +224,8 @@ type Report struct {
 	// FailedVersion is the last release refused or rolled back, which the
 	// server stops asking for.
 	FailedVersion string `json:"failedVersion,omitempty"`
+	// Tunnels is how many relay connections the outpost holds now.
+	Tunnels int `json:"tunnels"`
 }
 
 // ReportAnswer is the server's answer to a report.
@@ -233,6 +235,10 @@ type ReportAnswer struct {
 	// WantedVersion is the release the server asks this outpost to run,
 	// when it runs another.
 	WantedVersion string `json:"wantedVersion,omitempty"`
+	// Relays are the relay hosts to hold a connection to, once the outpost
+	// is confirmed; PassKey is the key the server signs network passes with.
+	Relays  []string `json:"relays,omitempty"`
+	PassKey string   `json:"passKey,omitempty"`
 }
 
 // Report sends r signed with the outpost key.

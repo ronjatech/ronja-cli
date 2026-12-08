@@ -284,6 +284,12 @@ through another interpreter to read it. api also has -F for file uploads and
   ronja api -X POST /api/v2/file/upload/uploads -F file=@report.pdf
   ronja api /api/v2/workflow/run/$id --wait-until '.status != "running"'
 
+When something is not working, start with what has gone wrong, now and before:
+
+  ronja alerts         the alerts you can see, ongoing and past, with their
+                       errors (--feature <id> for one feature's); and
+                       'ronja alerts feature <id>' for whether it is watched
+
 And four credential handshakes, which own only the interactive half of a
 credential and never print one:
 
@@ -392,7 +398,7 @@ credentials entirely and never touch disk.`,
 	root.AddCommand(newLoginCmd(), newLogoutCmd(), newWhoamiCmd(), newProfileCmd(),
 		newContextCmd(), newEnvCmd(), newWorkflowCmd(), newDataAppCmd(),
 		newPipelineCmd(), newModuleCmd(), newAutomationCmd(), newBindCmd(), newSyncCmd(), newImportCmd(), newCopyCmd(),
-		newAPICmd(), newQueryCmd(), newDatabaseCmd(), newSecretCmd(), newTokenCmd(), newUpdateCmd(), newProposeCmd())
+		newAPICmd(), newQueryCmd(), newAlertsCmd(), newDatabaseCmd(), newSecretCmd(), newTokenCmd(), newUpdateCmd(), newProposeCmd())
 	// Cobra adds these in Execute; adding them first lets guideMisuse and
 	// refuseUnknownCommand see them. Execute does not add them twice.
 	root.InitDefaultHelpCmd()

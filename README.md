@@ -36,6 +36,11 @@ API can do, so it cannot drift from the API it describes. Everything it points
 at (`/llms.txt`, `/docs/api/endpoints.md`, `/docs/api/skills.md`,
 `/docs/api/openapi.json`) is served unauthenticated.
 
+Before that reference list, `context` prints one line under `## When something
+is not working`: start with `ronja alerts --feature <feature-id>` (see
+[Alerts](#alerts-ronja-alerts)), because what has gone wrong in a feature, now
+and before, is the first thing to read when debugging it.
+
 `context` also **inlines the organization's policy** — the standing rules its
 admins wrote for how work here is done (`GET /api/v2/policy/applied`), which
 Ronja's own agent is given on every turn and a coding agent working from
@@ -283,6 +288,16 @@ addresses and declared dependencies — and claims them for one stack (see
 [Importing a feature](#importing-a-feature-ronja-import-feature)). It reads the
 whole feature only to write it, never to show it, so it is a sync verb and not a
 browser.
+
+One read verb is admitted on a product decision rather than on the doctrine's
+test: `ronja alerts` lists alerts and shows, starts or stops a feature's watch,
+which `ronja api` could do. It exists because reading a feature's alerts is the
+first step of debugging it, and a step that is the first one has to be found
+without reading `/llms.txt` (see [Alerts](#alerts-ronja-alerts)). It keeps the
+transport's bargain where it can: every flag is a query parameter the server
+checks, `--watch` sends no body, and `--json` prints the server's
+answer undecoded, so a field the API adds needs no change here. It is not a
+precedent for a list verb per resource.
 
 One command sits outside the doctrine entirely rather than under it: `ronja
 update` is housekeeping of the binary itself, and touches no Ronja resource and
@@ -726,9 +741,24 @@ ronja-outpost run          # the service's entry (run --worker is the supervised
   `revoked` answer stops it for good: Linux exits 78, which the unit does not
   restart; Windows stops the service with code 0, which recovery does not
   restart.
-- **Network**: HTTPS to the server only (plain HTTP to this machine for local
-  development), through `HTTPS_PROXY` (recorded at install), the Windows
-  WinHTTP proxy, and `--ca-file` for a proxy that inspects TLS.
+- **Network**: HTTPS to the server and to the relays a confirmed outpost's
+  report answer names (plain HTTP to this machine for local development),
+  through `HTTPS_PROXY` (recorded at install), the Windows WinHTTP proxy, and
+  `--ca-file` for a proxy that inspects TLS. The report says how many relays it
+  holds; no tunnel for 15 minutes reads as quiet.
+- **The tunnel** (`internal/outpost/network.go`): a DERP connection to every
+  relay (`relay.go`; DERP's own upgrade, or DERP in a WebSocket when the
+  upgrade gets no 101, as from a proxy that refuses it), WireGuard in user space with the network key, and a
+  gVisor stack (`forward.go`): no driver, no route change on the machine. A run
+  is admitted as a peer only on a network pass the server signed for this
+  outpost and its current network key, naming the key that sent it
+  (`pass.go`, `peers.go`; its golden is held with
+  `backend/resource/routpost/relay_test.go`), and forwarded to only what both
+  the machine's list and the pass allow. No ICMP. `ronja` links none of this
+  (`cmd/ronja/deps_test.go`).
+- **Third-party notices**: `packaging/outpost/THIRD_PARTY_NOTICES.txt`, written
+  by `go run ./internal/outpost/notices` and held current by its test, ships in
+  the `.deb`, `.rpm`, MSI and beside the program in a release.
 
 **Updates.** The installed program is the supervisor and stays as installed;
 the worker runs either it or a release under the versions directory
@@ -1818,6 +1848,64 @@ lists the new tokens that did not match.
 Listing and revoking tokens stay on `ronja api`
 (`/api/v2/authentication/token-mine`, `-X DELETE
 /api/v2/authentication/token-mine/<id>`) and in Ronja.
+
+## Alerts (`ronja alerts`)
+
+**When something is not working, start here**: what has gone wrong in a
+feature, now and before, in one call.
+
+```bash
+ronja alerts --feature <feature-id>          # its alerts, ongoing and past
+ronja alerts --source workflows --key <id>   # one thing's alerts
+ronja alerts --state open --since 7d
+ronja alerts feature <feature-id>            # whether it is watched, and the last 30 days
+ronja alerts feature <feature-id> --watch
+ronja alerts feature <feature-id> --off
+```
+
+Every broken thing (a workflow, an automation, a table's updates, a table's
+health check, a sign-in, an outpost) raises an alert, open while it is broken
+and listed after it ends: its error, since when, how many runs failed, the
+latest failed run, who was told and who acknowledged it. An alert is **quiet**
+(raised and listed, telling nobody) unless its feature is **watched**; sign-ins,
+outposts and test alerts always tell people. Watching is the whole feature: every
+alert in it tells people, the alerts of things added later too, except one that
+was already open when the watch began, which stays quiet until it ends. A quiet
+alert is the same record of what broke, which is why the list shows it. An
+alert that tells people says why: "You are told because <name> asked Ronja on
+<date> to watch the feature '<feature>'."
+
+The list is `GET /api/v2/alerts`. `--state` is `open` or `acknowledged`
+(alerts that tell people), `quiet` (open and acknowledged alerts that tell
+nobody) or `ended`, and every state without it; `--feature`, `--source` with
+`--key`, and `--since` (`30d`, `12h`, or an RFC 3339 time) narrow it. Each is
+sent as the query parameter of the same name and checked by the server, whose
+refusal is printed as it is. Newest first, at most 500; the output says when
+there were more.
+
+`ronja alerts feature <id>` is `GET /api/v2/alerts/feature/{id}`: whether the
+feature is watched, who asked and when, how many of its broken
+things wait for their next breakage, and every thing in it that could alert
+with whether it is broken now and how often it broke in the last 30 days
+(`ALERTS` counts recorded alerts, a thing breaking again within a day being
+one; `FAILURES` every time it went from working to broken). That replay is
+how an agent tells the person what watching would have sent them.
+
+`--watch` is `PUT`, with no body. On a feature already watched it changes
+nothing, keeping who asked and when. `--off` is `DELETE`: the feature's alerts are quiet at once.
+An agent does either only when the person it works for asks. Refusals keep the
+server's sentence:
+
+```
+error: refused (HTTP 403): only an Admin, or someone with Edit or Manage on the whole feature, may watch it or stop; for a private feature, only its owner
+error: no feature <id> that you can read (HTTP 404)
+```
+
+The 403 and 404 lines are the CLI's own, because the server drops the prose of
+both so neither can probe a feature the caller cannot see; a scoped token's
+403 (`token scope "automation" does not permit write`) is printed as the server
+sent it. Every refusal exits 1. `--json` prints the server's answer undecoded,
+on every form.
 
 ## Requests (`ronja api`)
 

@@ -50,8 +50,12 @@ func runWorker(ctx context.Context, p Paths) error {
 	if err != nil {
 		return err
 	}
+	network, err := NewNetwork(cfg, keys, log.New(os.Stderr, "ronja-outpost: ", 0).Printf)
+	if err != nil {
+		return err
+	}
 	w := &Worker{Config: cfg, Keys: keys, MachineID: id, System: osSystem(), Client: client, Releases: client,
-		StatePath: p.State, Versions: p.Versions, RequestPath: p.UpdateRequest}
+		StatePath: p.State, Versions: p.Versions, RequestPath: p.UpdateRequest, Network: network}
 	return w.Run(ctx)
 }
 

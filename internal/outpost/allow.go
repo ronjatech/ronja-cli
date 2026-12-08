@@ -33,13 +33,24 @@ const (
 )
 
 // privateRanges is what a list may name: RFC 1918 and the shared address
-// space, as the server's list does.
-var privateRanges = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-}
+// space, as the server's list does. innerNet is the tunnel's inner network,
+// outside every private range so no list covers it; the outpost is innerAddr
+// in it. backend/resource/routpost and backend/platform/netjoin hold the same
+// values, and a backend test compares them with this block.
+//
+// BEGIN outpost-ranges
+var (
+	privateRanges = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+	}
+	innerNet  = netip.MustParsePrefix("198.19.0.0/16")
+	innerAddr = netip.MustParseAddr("198.19.0.1")
+)
+
+// END outpost-ranges
 
 // ErrNoList is install's refusal when neither list option is given.
 var ErrNoList = errors.New("say what this outpost may reach: --allow <range>:<ports>[/udp] (once per range), or --allow-all for every private address, leaving the choice to the list in Ronja")

@@ -17,6 +17,9 @@ type State struct {
 	Revoked   bool    `json:"revoked"`
 	LastError string  `json:"lastError,omitempty"`
 	Checks    []Check `json:"checks,omitempty"`
+	// Relays are the relays the last report's answer named, and whether the
+	// outpost held each when it saved.
+	Relays []RelayNote `json:"relays,omitempty"`
 	// Update is the last update this worker tried.
 	Update *UpdateNote `json:"update,omitempty"`
 }
