@@ -404,7 +404,7 @@ func TestConfirmFeatureInStopsOnACancelledContext(t *testing.T) {
 // while the folder loops are ScopeAutomation and ScopeData, so a PAT that can
 // push may still be refused the probe.
 func TestInitContinuesWhenTheCredentialMayNotReadFeatures(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+	for status, why := range map[int]string{http.StatusUnauthorized: "was rejected", http.StatusForbidden: "may not read features"} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			f := newFakeInstance(t)
 			f.featureStatus["feat-1"] = status
@@ -416,8 +416,8 @@ func TestInitContinuesWhenTheCredentialMayNotReadFeatures(t *testing.T) {
 					t.Fatalf("init refused a folder over a probe this credential may not make: %v", err)
 				}
 			})
-			if !strings.Contains(stderr, "may not read features") {
-				t.Errorf("init did not say why it could not check: %q", stderr)
+			if !strings.Contains(stderr, why) {
+				t.Errorf("init did not say why it could not check (%q): %q", why, stderr)
 			}
 			if strings.Contains(stderr, "did not answer") {
 				t.Errorf("init blamed the instance for an answer about the credential: %q", stderr)

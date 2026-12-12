@@ -220,6 +220,7 @@ func run(args []string) int {
 	}
 	if err != nil {
 		err = runtimeRefusalHint(err)
+		err = rejectedTokenHint(err)
 		// SilenceErrors leaves every error to this line, usage errors included,
 		// on stderr so --json output stays parseable.
 		if !errors.Is(err, errAlreadyReported) {
@@ -395,7 +396,7 @@ credentials entirely and never touch disk.`,
 	// is about a TREE of folders rather than the one you are standing in, and
 	// the folders in it are of several kinds. Filing it under any single kind's
 	// verb would be filing a repository-wide question under one of its answers.
-	root.AddCommand(newLoginCmd(), newLogoutCmd(), newWhoamiCmd(), newProfileCmd(),
+	root.AddCommand(newLoginCmd(), newLogoutCmd(), newWhoamiCmd(), newTrustCmd(), newProfileCmd(),
 		newContextCmd(), newEnvCmd(), newWorkflowCmd(), newDataAppCmd(),
 		newPipelineCmd(), newModuleCmd(), newAutomationCmd(), newBindCmd(), newSyncCmd(), newImportCmd(), newCopyCmd(),
 		newAPICmd(), newQueryCmd(), newAlertsCmd(), newDatabaseCmd(), newSecretCmd(), newTokenCmd(), newUpdateCmd(), newProposeCmd())

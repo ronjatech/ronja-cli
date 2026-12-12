@@ -96,6 +96,9 @@ type fakePipelineInstance struct {
 	// "" or "ready" (built), "build_failed", "failed_stale" (ready, and still
 	// serving the previous data), "partial" (ready, incomplete data).
 	syncOutcome map[string]string
+	// syncOutcomeByName scripts the same by the row's name, for a row the run
+	// creates, whose id a test cannot know.
+	syncOutcomeByName map[string]string
 	// syncMessage is the failure text a scripted failure records.
 	syncMessage map[string]string
 	// rejectCommit models the race the commit-timeout reconcile cannot see from
@@ -317,6 +320,7 @@ func newFakePipelineInstance(t *testing.T) *fakePipelineInstance {
 		intervening:       map[string][]api.TableInterveningVersion{},
 		features:          map[string]*api.Feature{},
 		syncOutcome:       map[string]string{},
+		syncOutcomeByName: map[string]string{},
 		syncMessage:       map[string]string{},
 		rejectCommit:      map[string]bool{},
 		syncBusy:          map[string]int{},
@@ -1128,6 +1132,9 @@ func (f *fakePipelineInstance) applyBuildOutcome(id string) {
 		if message == "" {
 			message = f.syncMessage[row.ParentModelID]
 		}
+	}
+	if outcome == "" {
+		outcome = f.syncOutcomeByName[row.Name]
 	}
 	if message == "" {
 		message = "The transformation is impossible with the given inputs: `orders` has no column `customer_id`."

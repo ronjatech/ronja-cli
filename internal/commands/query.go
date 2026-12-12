@@ -45,6 +45,12 @@ pipe:
 Tables are referenced as {{ ref('<table id>') }}, not by name. Table IDs come
 from the API — see ` + "`ronja context`" + `.
 
+A CSV or Parquet file in a Folder is read in place as {{ file('<file id>') }}
+or by its path, {{ file('Telemetry:/device-42/2026-11.parquet') }}, which
+names the newest file at that path:
+
+  ronja query "SELECT count(*) FROM {{ file('Telemetry:/device-42/2026-11.parquet') }}"
+
 Output is CSV on stdout, and nothing else is written there:
 
   --out <file>    write the CSV to a file instead of stdout

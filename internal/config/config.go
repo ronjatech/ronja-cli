@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // EnvURL and EnvToken let an agent or CI job authenticate without a login or
@@ -57,6 +58,27 @@ type Profile struct {
 	// login. Empty for a --with-token credential, whose lifetime is unknown.
 	TokenExpiry string `json:"tokenExpiresAt,omitempty"`
 	LoggedIn    string `json:"loggedInAt,omitempty"`
+	// Trusted is the short-lived token `ronja trust` stores beside Token.
+	// Resolve uses it instead of Token until it expires.
+	Trusted *TrustedToken `json:"trusted,omitempty"`
+}
+
+// TrustedToken is a `ronja trust` token: trusted, and alive, until ExpiresAt.
+type TrustedToken struct {
+	Token   string `json:"token"`
+	TokenID string `json:"tokenID"`
+	// ExpiresAt is RFC 3339.
+	ExpiresAt string `json:"expiresAt"`
+}
+
+// LiveAt reports whether the trusted token is still alive at now. An expiry
+// that does not parse is not alive: the usual token is the safe fallback.
+func (t *TrustedToken) LiveAt(now time.Time) bool {
+	if t == nil || t.Token == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, t.ExpiresAt)
+	return err == nil && now.Before(at)
 }
 
 // File is the whole credential store.
@@ -74,6 +96,8 @@ type Resolved struct {
 	Token string
 	// FromEnv reports that the token came from RONJA_TOKEN rather than the file.
 	FromEnv bool
+	// Trusted reports that Token is the profile's live `ronja trust` token.
+	Trusted bool
 	// Profile is the selected profile's name, or empty. It can be set alongside
 	// FromEnv: the profile then chose the URL but not the credential.
 	Profile string
@@ -385,6 +409,10 @@ func Resolve(flagURL, flagProfile string) (*Resolved, error) {
 		res.URL = chosen.URL
 		res.Token = chosen.Token
 		res.TenantID = chosen.TenantID
+		if chosen.Trusted.LiveAt(time.Now()) {
+			res.Token = chosen.Trusted.Token
+			res.Trusted = true
+		}
 	case wantURL != "":
 		res.URL = wantURL
 	default:
@@ -394,6 +422,7 @@ func Resolve(flagURL, flagProfile string) (*Resolved, error) {
 	if envToken := strings.TrimSpace(os.Getenv(EnvToken)); envToken != "" {
 		res.Token = envToken
 		res.FromEnv = true
+		res.Trusted = false
 		// See Resolved.TenantID.
 		res.TenantID = ""
 	}

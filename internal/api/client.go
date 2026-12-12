@@ -224,9 +224,15 @@ type Error struct {
 	Status int
 	Code   string
 	Body   string
+	// Trust is the way through a person-only refusal a trusted token would
+	// pass ("run: ronja trust --for 1h"), sent only to a personal token.
+	Trust string
 }
 
 func (e *Error) Error() string {
+	if e.Code != "" && e.Trust != "" {
+		return fmt.Sprintf("%s (HTTP %d) — %s", e.Code, e.Status, e.Trust)
+	}
 	if e.Code != "" {
 		return fmt.Sprintf("%s (HTTP %d)", e.Code, e.Status)
 	}
@@ -599,9 +605,11 @@ func errorFrom(status int, raw []byte) *Error {
 	apiErr := &Error{Status: status, Body: strings.TrimSpace(string(raw))}
 	var shape struct {
 		Error string `json:"error"`
+		Trust string `json:"trust"`
 	}
 	if err := json.Unmarshal(raw, &shape); err == nil && shape.Error != "" {
 		apiErr.Code = shape.Error
+		apiErr.Trust = shape.Trust
 	} else {
 		// The API also returns a bare JSON string for some errors.
 		var plain string

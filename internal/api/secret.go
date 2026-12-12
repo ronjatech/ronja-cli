@@ -166,3 +166,22 @@ func (c *Client) CreatePendingSecret(ctx context.Context, in CreatePendingSecret
 	}
 	return &out, nil
 }
+
+// ValueLink is a prepared link to enter a secret's value. URL is a bearer
+// credential that exists only in this answer.
+type ValueLink struct {
+	SecretID  string    `json:"secretID"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// PrepareValueLink prepares a link anyone may open, with no Ronja login, to
+// enter secret id's value; replace ends a link already out.
+func (c *Client) PrepareValueLink(ctx context.Context, id string, replace bool) (*ValueLink, error) {
+	var out ValueLink
+	body := map[string]bool{"replace": replace}
+	if err := c.Do(ctx, "POST", "secret/"+url.PathEscape(id)+"/value-link", body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

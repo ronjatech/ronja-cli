@@ -725,3 +725,45 @@ func TestUnknownProfileFromTheFlagDoesNotNameRONJA_PROFILE(t *testing.T) {
 		}
 	}
 }
+
+// A `ronja trust` token is used while it lives and the usual one after, with
+// nothing to clean up first; an environment token still wins over both.
+func TestResolveUsesALiveTrustedTokenThenTheUsualOne(t *testing.T) {
+	isolate(t)
+	login(t, "https://app.ronja.tech", "ten-acme", "Acme", "usual-token", "2027-01-01T00:00:00Z")
+	setTrusted := func(expiresAt string) {
+		t.Helper()
+		if err := Update(func(f *File) error {
+			f.Profiles[f.Current].Trusted = &TrustedToken{Token: "trusted-token", TokenID: "tok-trusted", ExpiresAt: expiresAt}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setTrusted(time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	resolved, err := Resolve("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Token != "trusted-token" || !resolved.Trusted {
+		t.Errorf("with a live trusted token: token %q trusted %v, want the trusted one", resolved.Token, resolved.Trusted)
+	}
+
+	setTrusted(time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
+	if resolved, err = Resolve("", ""); err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Token != "usual-token" || resolved.Trusted {
+		t.Errorf("after the trusted token expired: token %q trusted %v, want the usual one", resolved.Token, resolved.Trusted)
+	}
+
+	setTrusted(time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	t.Setenv(EnvToken, "env-token")
+	if resolved, err = Resolve("", ""); err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Token != "env-token" || resolved.Trusted {
+		t.Errorf("under $%s: token %q trusted %v, want the environment's", EnvToken, resolved.Token, resolved.Trusted)
+	}
+}

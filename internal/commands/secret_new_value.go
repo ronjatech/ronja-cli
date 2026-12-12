@@ -23,12 +23,12 @@ const sameValueNote = "saving the value it already has doesn't count as a new on
 const newValueOlderServer = "this Ronja server can't take a new value for an existing secret yet (the CLI is newer). Ask Ronja in a chat to replace it."
 
 func newSecretNewValueCmd() *cobra.Command {
-	var noBrowser bool
+	var noBrowser, link, replace bool
 
 	cmd := &cobra.Command{
 		Use:   "new-value <secret-id>",
-		Short: "Enter a new value for an API key or database login, in Ronja",
-		Long: `Enter a new value for an API key or database login, in Ronja.
+		Short: "Enter a new value for an API key, database login or client-credentials pair, in Ronja",
+		Long: `Enter a new value for an API key, database login or client-credentials pair, in Ronja.
 
 Opens the secret's form for a new value in your browser. You type the value
 there and it goes straight to Ronja; this command never sees it. It waits (up
@@ -43,21 +43,43 @@ can enter a new value. Anyone else gets the sentence saying who can.
 
 --no-browser prints the form's link instead of opening it. Nothing is read
 from a prompt, a pipe or a file. Never prints a value; --json prints the
-outcome as metadata.`,
+outcome as metadata.
+
+--link prepares a link for whoever holds the value, someone outside Ronja
+included. It opens nothing and does not wait: it prints a link to send, on
+stdout, valid 14 days and shown only this once. Anyone holding it can enter
+the value once, with no Ronja login, so treat it like a password. It works on
+a secret that has no value yet too, and only while you may still change it:
+
+  ronja secret new-value <secret-id> --link
+
+--replace ends a link already out and makes a new one.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
 			if id == "" {
 				return errors.New("name the secret, by its id")
 			}
+			if link && noBrowser {
+				return errors.New("--link opens nothing; drop --no-browser")
+			}
+			if replace && !link {
+				return errors.New("--replace applies only with --link")
+			}
 			resolved, err := resolveInstance()
 			if err != nil {
 				return err
 			}
-			return runSecretNewValue(cmd.Context(), newClient(resolved.URL, resolved.Token), id, noBrowser)
+			client := newClient(resolved.URL, resolved.Token)
+			if link {
+				return runSecretValueLink(cmd.Context(), client, id, replace)
+			}
+			return runSecretNewValue(cmd.Context(), client, id, noBrowser)
 		},
 	}
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the link instead of opening it")
+	cmd.Flags().BoolVar(&link, "link", false, "print a link anyone holding it can enter the value from, with no Ronja login; opens nothing, waits for nothing")
+	cmd.Flags().BoolVar(&replace, "replace", false, "with --link, end a link already out and make a new one")
 	return cmd
 }
 

@@ -109,7 +109,7 @@ func TestContextTreatsANonScope403AsADeadCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("context: %v", err)
 	}
-	if !strings.Contains(out, "Signed in: NO — the stored token was rejected. Run `ronja login`.") {
+	if !strings.Contains(out, "Signed in: NO — the token in $RONJA_TOKEN was rejected") {
 		t.Errorf("a role-not-found 403 was not reported as a rejected credential:\n%s", out)
 	}
 	if strings.Contains(out, "as a scoped token") || strings.Contains(out, "still work") {
@@ -307,7 +307,7 @@ func TestContextSaysADeadCredentialOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("context: %v", err)
 	}
-	if !strings.Contains(out, "Signed in: NO — the stored token was rejected") {
+	if !strings.Contains(out, "Signed in: NO — the token in $RONJA_TOKEN was rejected") {
 		t.Errorf("the rejected credential was not reported:\n%s", out)
 	}
 	if strings.Contains(out, "Organization policy") {
@@ -643,7 +643,7 @@ func TestContextRenewalHintsNameTheStoredProfile(t *testing.T) {
 		t.Fatalf("context: %v", err)
 	}
 	for _, want := range []string{
-		"Signed in: NO — the stored token was rejected. Run `ronja login --profile presso`.",
+		"is no longer valid — run `ronja login --profile presso` again.",
 		"re-run `ronja login --profile presso` to renew.",
 	} {
 		if !strings.Contains(out, want) {

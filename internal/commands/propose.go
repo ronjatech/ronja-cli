@@ -283,6 +283,11 @@ type proposeReport struct {
 	DroppedNotes []string                `json:"droppedNotes,omitempty"`
 	// Next is the step to take next, as the server words it.
 	Next string `json:"next,omitempty"`
+	// folders and sequence are the plan's folders and the order its dry run
+	// ran them in, printed as the release order. The order is not uploaded:
+	// the deploy works it out again from the copy.
+	folders  []syncApplyFolderReport
+	sequence []string
 }
 
 type proposeCounts struct {
@@ -380,12 +385,13 @@ func runPropose(ctx context.Context, dir, database string, resolved *config.Reso
 		return nil, err
 	}
 	plan := proposePlan{Dir: ".", Folders: []syncApplyFolderReport{}}
+	var sequence []string
 	if len(found) > 0 {
-		folders, err := planProposedFolders(ctx, base, resolved)
+		folders, seq, err := planProposedFolders(ctx, base, resolved)
 		if err != nil {
 			return nil, err
 		}
-		plan.Folders = folders
+		plan.Folders, sequence = folders, seq
 	}
 	migrations, err := planProposedMigrations(ctx, client, resolved, base, key, database)
 	if err != nil {
@@ -397,7 +403,8 @@ func runPropose(ctx context.Context, dir, database string, resolved *config.Reso
 		return nil, fmt.Errorf("nothing to propose under %s: it holds no %s and no migrations folder bound to a database", base, wfdir.ManifestName)
 	}
 
-	report = &proposeReport{ServerURL: resolved.URL, Stack: flagStack, Setup: setups, Counts: countProposed(plan), Notes: notes}
+	report = &proposeReport{ServerURL: resolved.URL, Stack: flagStack, Setup: setups, Counts: countProposed(plan), Notes: notes,
+		folders: plan.Folders, sequence: sequence}
 	if report.Counts.total() == 0 {
 		report.Status = proposeStatusUnchanged
 		return report, nil
@@ -552,7 +559,7 @@ func proposeGuardError(guard *api.ReadOnlyGuard, err error) error {
 // planProposedFolders is `ronja sync apply --dry-run --allow-create` on base,
 // in process, under a guard that refuses any write before it is sent. Every
 // folder has to plan as applied.
-func planProposedFolders(ctx context.Context, base string, resolved *config.Resolved) ([]syncApplyFolderReport, error) {
+func planProposedFolders(ctx context.Context, base string, resolved *config.Resolved) ([]syncApplyFolderReport, []string, error) {
 	savedDryRun, savedAllowCreate := flagSyncDryRun, flagSyncAllowCreate
 	flagSyncDryRun, flagSyncAllowCreate, planningProposal = true, true, true
 	defer func() { flagSyncDryRun, flagSyncAllowCreate, planningProposal = savedDryRun, savedAllowCreate, false }()
@@ -561,10 +568,10 @@ func planProposedFolders(ctx context.Context, base string, resolved *config.Reso
 	gctx := withAddressCopyRoot(api.WithReadOnlyGuard(ctx, guard))
 	report, err := syncApplyTree(gctx, base, resolved)
 	if err := proposeGuardError(guard, err); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := passOwnDrafts(gctx, api.New(resolved.URL, resolved.Token), report.Folders); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var refused, unadopted []string
@@ -592,12 +599,12 @@ func planProposedFolders(ctx context.Context, base string, resolved *config.Reso
 		}
 	}
 	if len(refused) > 0 {
-		return nil, fmt.Errorf("nothing was proposed: a change list has to plan cleanly, and `ronja sync apply --dry-run --allow-create` says:\n%s", strings.Join(refused, "\n"))
+		return nil, nil, fmt.Errorf("nothing was proposed: a change list has to plan cleanly, and `ronja sync apply --dry-run --allow-create` says:\n%s", strings.Join(refused, "\n"))
 	}
 	if err := unadoptedError(unadopted); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return report.Folders, nil
+	return report.Folders, report.Sequence, nil
 }
 
 // passOwnDrafts turns each folder refused only because the proposer's own
@@ -861,6 +868,9 @@ func printPropose(r *proposeReport) {
 	}
 	if unsent {
 		printChanges(out, r.Changes)
+	}
+	if len(r.folders) > 0 {
+		printApplyOrder(out, "Release order", r.folders, r.sequence)
 	}
 	for _, d := range r.Drafts {
 		switch {

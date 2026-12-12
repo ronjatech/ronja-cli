@@ -56,6 +56,8 @@ func newSecretCreateCmd() *cobra.Command {
 		fromFile    string
 		inBrowser   bool
 		noBrowser   bool
+		link        bool
+		secretType  string
 	)
 
 	cmd := &cobra.Command{
@@ -94,6 +96,18 @@ to be saved:
   ronja secret create --feature <feature-id> --name Stripe --host api.stripe.com \
     --in-browser
 
+--link makes the secret the same way, then prints a link for whoever holds the
+value, someone outside Ronja included, instead of waiting: anyone holding it
+can enter the value once, with no Ronja login, for 14 days. It is shown only
+this once; treat it like a password:
+
+  ronja secret create --feature <feature-id> --name Hosting --host api.hosting.example \
+    --field username --field password --link
+
+A client-credentials pair (--type client_credentials) is made this way or with
+--in-browser: its fields are a client ID, a client secret, a token address on
+one of its --host values, and an optional scope.
+
 --no-browser prints that page's link instead of opening it. The form for entering
 the value opens only for you, signed in to Ronja. The value never passes through
 this command, its arguments, a shell history or a transcript. Whoever can edit
@@ -122,6 +136,25 @@ Prints the new secret's id, its fields and each value's length — never a value
 			if name == "" {
 				return errors.New("--name is required")
 			}
+			switch secretType = strings.TrimSpace(secretType); secretType {
+			case "":
+			case "api_key":
+				if dialect != "" {
+					return errors.New("--dialect makes a database login; drop --type api_key")
+				}
+			case "client_credentials":
+				if dialect != "" || len(fields) > 0 {
+					return errors.New("--type client_credentials has its own fields (client ID, client secret, token address, scope) — drop --dialect and --field")
+				}
+				if len(hosts) == 0 {
+					return errors.New("pass --host <host> for a client-credentials pair's addresses: the API it calls and its token address")
+				}
+				if !inBrowser && !link {
+					return errors.New("a client-credentials pair's value is entered in Ronja: pass --in-browser, or --link to send it to whoever holds it")
+				}
+			default:
+				return fmt.Errorf("--type %q is not one this command makes: api_key (the default) or client_credentials; a database login takes --dialect", secretType)
+			}
 			if dialect != "" && (len(hosts) > 0 || len(fields) > 0) {
 				return errors.New("--dialect makes a database login, whose fields and hosts come from the database itself — drop --host and --field")
 			}
@@ -143,6 +176,15 @@ Prints the new secret's id, its fields and each value's length — never a value
 			if noBrowser && !inBrowser {
 				return errors.New("--no-browser goes with --in-browser")
 			}
+			if link && inBrowser {
+				return errors.New("--link and --in-browser are two ways to enter the value; pass one")
+			}
+			if link && fromFile != "" {
+				return errors.New("--link reads no value here — the value is entered through the link; drop --from-file")
+			}
+			if link && pipedValue() {
+				return errors.New("--link reads no value here — the value is entered through the link; don't pipe one in (run it with < /dev/null if standard input is a pipe)")
+			}
 			if inBrowser && fromFile != "" {
 				return errors.New("--in-browser reads no value here — the value is entered in Ronja; drop --from-file")
 			}
@@ -154,22 +196,31 @@ Prints the new secret's id, its fields and each value's length — never a value
 				return err
 			}
 
-			if inBrowser {
+			if inBrowser || link {
 				pending := api.CreatePendingSecretInput{
 					FeatureID:   featureID,
 					Name:        name,
 					Description: description,
 				}
-				if dialect != "" {
+				switch {
+				case dialect != "":
 					pending.SecretType = "database"
 					pending.Dialect = dialect
-				} else {
+				case secretType == "client_credentials":
+					pending.SecretType = secretType
+					pending.AllowedURLs = hosts
+					fieldNames = []string{"clientId", "clientSecret", "tokenURL", "scope"}
+				default:
 					pending.SecretType = "api_key"
 					pending.AllowedURLs = hosts
 					pending.AgentFields = fieldNames
 					pending.FieldSchema = apiKeyFieldSchema(fieldNames)
 				}
-				return runSecretInBrowser(cmd.Context(), newClient(resolved.URL, resolved.Token), pending, fieldNames, noBrowser)
+				client := newClient(resolved.URL, resolved.Token)
+				if link {
+					return runSecretCreateLink(cmd.Context(), client, pending)
+				}
+				return runSecretInBrowser(cmd.Context(), client, pending, fieldNames, noBrowser)
 			}
 
 			var creds secretValues
@@ -221,6 +272,8 @@ Prints the new secret's id, its fields and each value's length — never a value
 	cmd.Flags().StringVar(&fromFile, "from-file", "", "read the value from this file instead of stdin or a prompt")
 	cmd.Flags().BoolVar(&inBrowser, "in-browser", false, "read no value here: open the new secret in Ronja, where the value is entered, and wait for it")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "with --in-browser, print the link instead of opening it")
+	cmd.Flags().BoolVar(&link, "link", false, "read no value here: make the secret and print a link anyone holding it can enter the value from, with no Ronja login")
+	cmd.Flags().StringVar(&secretType, "type", "", "client_credentials makes a client-credentials pair, with --in-browser or --link (default: an API key)")
 	return cmd
 }
 

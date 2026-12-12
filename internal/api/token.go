@@ -49,3 +49,8 @@ func (c *Client) ListMyTokens(ctx context.Context) ([]MyToken, error) {
 	}
 	return out, nil
 }
+
+// RevokeMyToken deletes one of the caller's own personal access tokens.
+func (c *Client) RevokeMyToken(ctx context.Context, id string) error {
+	return c.Do(ctx, "DELETE", "authentication/token-mine/"+url.PathEscape(id), nil, nil)
+}

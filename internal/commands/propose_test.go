@@ -462,6 +462,54 @@ func TestProposeSendsOnlyReadsAndTheUpload(t *testing.T) {
 	}
 }
 
+// TestProposePrintsTheReleaseOrder: propose prints the folders in the order
+// the deploy runs them, as `sync apply --dry-run` lists them, and uploads the
+// plan without it.
+func TestProposePrintsTheReleaseOrder(t *testing.T) {
+	f, dir := proposeFixture(t)
+	dry, err := applyStack(t, dir, "dev", "--dry-run", "--allow-create")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, describeApply(dry))
+	}
+	kindOf := map[string]string{}
+	for _, line := range dry.Folders {
+		kindOf[line.Path] = line.Kind
+	}
+	want := []string{"  Release order"}
+	for _, path := range dry.Sequence {
+		want = append(want, fmt.Sprintf("    %s (%s)", path, kindOf[path]))
+	}
+	if len(dry.Sequence) != len(dry.Folders) || len(dry.Sequence) < 5 {
+		t.Fatalf("the dry run's sequence %v does not name its %d folders", dry.Sequence, len(dry.Folders))
+	}
+
+	out, err := runPropose_(t, dir, "--stack", "dev")
+	if err != nil {
+		t.Fatalf("propose: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "\n"+strings.Join(want, "\n")+"\n") {
+		t.Fatalf("propose printed no release order of\n%s\n\ngot:\n%s", strings.Join(want, "\n"), out)
+	}
+	rank := map[string]int{"modules": 0, "pipelines": 1, "workflows": 2, "apps": 3, "automations": 4}
+	for i := 1; i < len(dry.Sequence); i++ {
+		if rank[strings.Split(dry.Sequence[i-1], "/")[0]] > rank[strings.Split(dry.Sequence[i], "/")[0]] {
+			t.Fatalf("the release order %v runs %s before %s", dry.Sequence, dry.Sequence[i-1], dry.Sequence[i])
+		}
+	}
+	if n := len(f.changeLists.proposals); n != 1 {
+		t.Fatalf("%d proposals were uploaded, want 1", n)
+	}
+	var plan map[string]json.RawMessage
+	if err := json.Unmarshal(f.changeLists.proposals[0].plan, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for key := range plan {
+		if key != "dir" && key != "folders" && key != "databases" {
+			t.Errorf("the uploaded plan carries %q", key)
+		}
+	}
+}
+
 // TestProposeUploadsNoCredentials: nothing under a dot-name is in the copy
 // (.ronja/ state and bindings, .env, .git), no file holds the token, and a
 // credential store inside the tree is refused rather than carried.

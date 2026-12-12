@@ -442,6 +442,16 @@ func describeExpiry(raw string) string {
 	}
 }
 
+// describeTrustedUntil renders a trusted token's RFC 3339 expiry as a local
+// time of day.
+func describeTrustedUntil(raw string) string {
+	at, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return "until " + raw
+	}
+	return "until " + at.Local().Format("15:04")
+}
+
 func newWhoamiCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
@@ -466,22 +476,14 @@ Reports the selected profile. To see them all without contacting a server, use
 			me, err := api.New(resolved.URL, resolved.Token).Me(cmd.Context())
 			if err != nil {
 				if api.StatusOf(err) == 401 || api.StatusOf(err) == 403 {
-					// Name the token that failed: logging in again does not help
-					// while an env token overrides the stored one.
-					if resolved.FromEnv {
-						return fmt.Errorf("the token in $%s was rejected by %s — replace it, or unset %s to use the stored login", config.EnvToken, resolved.URL, config.EnvToken)
-					}
-					if resolved.Profile != "" {
-						return fmt.Errorf("the stored token for %s is no longer valid — run `ronja login --profile %s` again", resolved.URL, resolved.Profile)
-					}
-					return fmt.Errorf("the stored token for %s is no longer valid — run `ronja login` again", resolved.URL)
+					return errors.New(rejectedTokenAdvice(resolved))
 				}
 				return err
 			}
 
 			// An env-supplied token's lifetime is unknown.
 			expiry := ""
-			if !resolved.FromEnv && resolved.Entry != nil {
+			if !resolved.FromEnv && resolved.Entry != nil && !resolved.Trusted {
 				expiry = resolved.Entry.TokenExpiry
 			}
 
@@ -495,6 +497,9 @@ Reports the selected profile. To see them all without contacting a server, use
 				payload := statusPayload(resolved.URL, resolved.Profile, me, resolved.FromEnv)
 				if expiry != "" {
 					payload["tokenExpiresAt"] = expiry
+				}
+				if resolved.Trusted {
+					payload["trustedUntil"] = resolved.Entry.Trusted.ExpiresAt
 				}
 				if drifted {
 					payload["recordedTenantID"] = resolved.Entry.TenantID
@@ -519,6 +524,9 @@ Reports the selected profile. To see them all without contacting a server, use
 			if resolved.FromEnv {
 				fmt.Printf("  Token: from $%s\n", config.EnvToken)
 			}
+			if resolved.Trusted {
+				fmt.Printf("  Token: trusted (ronja trust), %s\n", describeTrustedUntil(resolved.Entry.Trusted.ExpiresAt))
+			}
 			if drifted {
 				fmt.Fprintf(os.Stderr,
 					"\n  Warning: profile %q records organization %s, but this token reaches %s.\n"+
@@ -529,6 +537,35 @@ Reports the selected profile. To see them all without contacting a server, use
 			return nil
 		},
 	}
+}
+
+// rejectedTokenAdvice names the token the instance refused and the way back.
+// It names the token because the way back differs: logging in again does not
+// help while an env token overrides the stored one, nor while a stored trusted
+// token is used in front of the usual one until it expires.
+func rejectedTokenAdvice(resolved *config.Resolved) string {
+	switch {
+	case resolved.FromEnv:
+		return fmt.Sprintf("the token in $%s was rejected by %s — replace it, or unset %s to use the stored login", config.EnvToken, resolved.URL, config.EnvToken)
+	case resolved.Trusted:
+		return fmt.Sprintf("the trusted token for profile %q is no longer valid on %s — run `ronja trust end` to go back to the usual token, or `ronja trust` for a new one", resolved.Profile, resolved.URL)
+	case resolved.Profile != "":
+		return fmt.Sprintf("the stored token for %s is no longer valid — run `ronja login --profile %s` again", resolved.URL, resolved.Profile)
+	}
+	return fmt.Sprintf("the stored token for %s is no longer valid — run `ronja login` again", resolved.URL)
+}
+
+// rejectedTokenHint adds rejectedTokenAdvice to any 401 a command returns.
+// Applied once, at the root (run).
+func rejectedTokenHint(err error) error {
+	if api.StatusOf(err) != 401 {
+		return err
+	}
+	resolved, rerr := config.Resolve(flagURL, flagProfile)
+	if rerr != nil || resolved.Token == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n  %s", err, rejectedTokenAdvice(resolved))
 }
 
 // notSignedIn explains what to do in terms of the selector the caller used.
@@ -555,12 +592,25 @@ Removes ONE profile — the selected one, which is the current profile unless
 their own logins.
 
 This removes the token from disk. It does NOT revoke it — do that from
-Account -> Access tokens if the token may have been exposed.`,
+Account -> Access tokens if the token may have been exposed. A trusted token
+the profile holds (ronja trust) is revoked on the server first, with the usual
+token; if that fails, logout says so and still forgets it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resolved, err := config.Resolve(flagURL, flagProfile)
 			if err != nil {
 				return err
+			}
+			var trusted *config.TrustedToken
+			trustedRevoked := false
+			if resolved.Profile != "" && resolved.Entry != nil && resolved.Entry.Trusted != nil {
+				trusted = resolved.Entry.Trusted
+				err := api.New(resolved.URL, resolved.Entry.Token).RevokeMyToken(cmd.Context(), trusted.TokenID)
+				trustedRevoked = err == nil || api.StatusOf(err) == 404
+				if !trustedRevoked {
+					fmt.Fprintf(os.Stderr, "  Warning: the trusted token %s could not be revoked (%v); it stays valid %s unless you delete it under Account -> Access tokens\n",
+						trusted.TokenID, err, describeTrustedUntil(trusted.ExpiresAt))
+				}
 			}
 			removed := false
 			if resolved.Profile != "" {
@@ -573,12 +623,19 @@ Account -> Access tokens if the token may have been exposed.`,
 			}
 
 			if flagJSON {
-				return emitJSON(map[string]any{
+				payload := map[string]any{
 					"url":        resolved.URL,
 					"profile":    resolved.Profile,
 					"removed":    removed,
 					"tokenInEnv": resolved.FromEnv,
-				})
+				}
+				if trusted != nil {
+					payload["trustedTokenRevoked"] = trustedRevoked
+				}
+				return emitJSON(payload)
+			}
+			if trusted != nil && trustedRevoked {
+				fmt.Fprintf(os.Stderr, "  Revoked the trusted token %s\n", trusted.TokenID)
 			}
 			if !removed {
 				fmt.Fprintf(os.Stderr, "  No stored credentials for %s\n", resolved.URL)

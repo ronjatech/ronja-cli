@@ -90,6 +90,19 @@ func (c *Client) StartDevice(ctx context.Context, clientName, tenantID string) (
 	return &out, nil
 }
 
+// StartTrustedDevice opens a `ronja trust` sign-in for trustedFor (a Go
+// duration). The client's token must be the person's own personal token: the
+// server refuses any other, and only that person may approve.
+func (c *Client) StartTrustedDevice(ctx context.Context, clientName, trustedFor string) (*DeviceStart, error) {
+	var out DeviceStart
+	err := c.Do(ctx, "POST", "authentication/cli/device",
+		map[string]string{"clientName": clientName, "trustedFor": trustedFor}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // PollDevice blocks until the flow is approved, denied or expired, or ctx ends.
 // Transient failures are tolerated for MaxPollFailureWindow of ELAPSED time, not
 // a retry count, which would tie the tolerance to the cadence and come out

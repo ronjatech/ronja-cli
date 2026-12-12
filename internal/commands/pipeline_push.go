@@ -348,7 +348,7 @@ type pipelinePushResult struct {
 	// repository folder other than this one (managed_notice.go).
 	ManagedInGit []managedNotice `json:"managedInGit,omitempty"`
 	// liveAlready are the files left out of Files because their live table
-	// already held them.
+	// already held them, or because a bare push skipped them as unchanged.
 	liveAlready []string
 	// folderLine is Error with its file count followed by the files it counts.
 	folderLine string
@@ -553,6 +553,20 @@ func pipelineChangedTargets(f *folder, local, known map[string]string) []string 
 	return targets
 }
 
+// pipelineSkippedLive names the files of local a push leaves alone, targets
+// being what it sends, that have no draft staged: a staged draft is changed
+// work the publish ships, not a live row.
+func pipelineSkippedLive(local map[string]string, targets []string, inst *wfdir.InstanceState) []string {
+	staged := pipelineStagedDrafts(inst)
+	var out []string
+	for _, path := range sortedPaths(local) {
+		if !slices.Contains(targets, path) && !slices.Contains(staged, path) {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
 // withGoneDraftPointers is LiveFirst's answer to a recorded draft the server no
 // longer has: `pl push` staged an edit and recorded its draft, and somebody
 // published (or discarded) that draft in the web app. The file is unchanged
@@ -688,7 +702,8 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		return nil, err
 	}
 
-	var targets []string
+	// skipped are reported live, as the dry run calls them unchanged.
+	var targets, skipped []string
 	if len(args) > 0 {
 		var sqlArgs, rest []string
 		var namedChecks []pipelineChecksFile
@@ -726,6 +741,9 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			if targets, err = withGoneDraftPointers(ctx, client, f, baseline, local, targets); err != nil {
 				return nil, err
 			}
+		}
+		if baseline != nil {
+			skipped = pipelineSkippedLive(local, targets, baseline)
 		}
 	}
 	// A file removed from the folder is NOT a row this push deletes. There is no
@@ -775,6 +793,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			}
 		}
 		result.UpToDate = true
+		result.liveAlready = skipped
 		return result, nil
 	}
 
@@ -905,6 +924,8 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			}
 		}
 	}
+
+	result.liveAlready = append(result.liveAlready, skipped...)
 
 	// 6. The DOCS SIDECARS — the tables this folder documents but does not build.
 	// After the SQL, so a report reads as "here is what I built, here is what I

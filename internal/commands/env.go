@@ -32,6 +32,11 @@ eval with the work in one command:
   eval "$(ronja env)" && curl -H "Authorization: Bearer $RONJA_TOKEN" \
     "$RONJA_URL/api/v2/authentication/me"
 
+While the profile holds a live trusted token (ronja trust), that is the token
+exported, and a note on stderr says until when: once it expires the exported
+$RONJA_TOKEN is rejected, and a fresh eval "$(ronja env)" returns the usual
+token.
+
 With --json, emits {"RONJA_URL": ..., "RONJA_TOKEN": ...} for callers that are
 not a POSIX shell.`,
 		Args: cobra.NoArgs,
@@ -50,6 +55,10 @@ not a POSIX shell.`,
 			if term.IsTerminal(int(os.Stdout.Fd())) {
 				fmt.Fprintln(os.Stderr,
 					"warning: this prints a live credential. Use: eval \"$(ronja env)\"")
+			}
+			if resolved.Trusted {
+				fmt.Fprintf(os.Stderr, "note: this exports profile %q's trusted token (ronja trust), trusted %s. Once it expires the $%s set here is rejected; run eval \"$(ronja env)\" again for the usual token.\n",
+					resolved.Profile, describeTrustedUntil(resolved.Entry.Trusted.ExpiresAt), config.EnvToken)
 			}
 
 			if flagJSON {

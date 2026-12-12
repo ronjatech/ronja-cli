@@ -21,6 +21,7 @@ do for itself — an interactive browser sign-in — and then hands over:
 
 ```
 ronja login    # device flow through the browser
+ronja trust    # a short-lived trusted token beside it, for the person-only actions trust lifts
 ronja context       # instance + identity + the organization's policy and your own + how to load the credential + the live API index
 ronja env           # export lines for RONJA_URL / RONJA_TOKEN — meant for eval
 ronja profile list  # which logins this machine holds
@@ -248,8 +249,9 @@ transcript. The CLI may own exactly that half. `ronja login`, `ronja secret
 create`, `ronja secret new-value`, `ronja secret connect` and `ronja token
 create` are handshakes. Each one creates or stores one credential. None
 of them prints a credential. None of them grows a list, show or delete, and
-`new-value` replaces a value only by opening Ronja's own form: whether a
-credential exists, and revoking it, stay on `ronja api` and in Ronja.
+`new-value` replaces a value only through Ronja's own form, opened here or
+sent as a link: whether a credential exists, and revoking it, stay on `ronja
+api` and in Ronja.
 (`ronja env` and `ronja db env`/`connect` are the loaders: they move a credential
 the CLI already holds into the place another program reads it, and only as
 something to `eval` or exec.)
@@ -1432,6 +1434,51 @@ work you were doing then — not for *this*. Authorisation-at-mint is not
 authorisation-at-action. Creating secrets and managed-database roles are NOT in
 this class and stay fully scriptable; only Ronja's own auth is closed.
 
+### A trusted token for some of them (`ronja trust`, `ronja trust end`)
+
+An Admin or Super Admin can let a short-lived token take part of that list:
+inviting, resending and removing members, giving and taking roles, putting
+people in access groups and Spaces, giving groups features, people properties,
+adding guests and App User rules, and opening an app to guests. Everything else on the list, and anything added to it
+later, still needs a person, and every role rule still applies.
+
+```
+ronja trust --for 1h   # 1h unless you say, at most 8h
+ronja trust end        # revoke it now; the usual token is used again
+```
+
+`ronja trust` is `ronja login`'s device flow with `trustedFor` on the start,
+sent with the profile's usual token: the server refuses a start without the
+caller's own personal token, from a Member, from a token limited to scopes or
+an AI assistant's sign-in (the trusted token would carry no scopes, so start
+from an unscoped `ronja login` token), or from a token Ronja made for a chat's
+computer or a change list, and only that same person may approve the
+link, never another Admin and never an Admin acting as them. The token the poll
+returns is trusted, and expires, `--for` after it is minted: its life and its
+trust are one fact, so there is nothing to end but the token itself.
+
+It is stored beside the profile's usual token (`trusted` in the profile), and
+`config.Resolve` hands it to every command on that profile while it lives and
+the usual token after, with no clean-up step. `$RONJA_TOKEN` still wins over
+both, so `ronja trust` and `ronja trust end` refuse to run while it is set.
+`ronja env` exports the token the CLI would use, so the trusted one while it
+lives, and says so on stderr with the time it expires: after that the exported
+`$RONJA_TOKEN` is rejected, and a fresh `eval "$(ronja env)"` returns the usual
+token. `ronja trust end` revokes it with the usual token
+(`DELETE /authentication/token-mine/:id`; a 404 counts as already gone) and
+drops it locally; a newer `ronja trust` revokes the one it replaces, and
+`ronja logout` revokes it the same way before forgetting the profile (it still
+does not revoke the usual token), saying so if it cannot. A trusted token
+deleted on the server is not swapped for the usual one: every command's 401
+names the trusted token and says to run `ronja trust end` or `ronja trust`
+again (`rejectedTokenAdvice`, added to any 401 at the root), since `ronja login`
+leaves it in front of the usual token. A person-only refusal on one of these
+routes carries `"trust": "run: ronja trust --for 1h"` when it was sent with a
+personal token, and the CLI prints it with the error. An older CLI that rewrites
+the profile drops the `trusted` key, so `ronja trust end` can no longer revoke a
+token it forgot; delete that one under Account → Access tokens (it ends at its
+expiry anyway).
+
 Two properties of the poll loop are deliberate and easy to undo by accident:
 
 - **Transient failures are retried, not fatal.** A device flow lives ~10 minutes
@@ -1468,13 +1515,14 @@ policy, which was the only thing stopping a same-origin redirect loop.
 
 ```
 ronja secret create --feature <feature-id> --name <name>
-    (--host <host>... [--field <name>...] | --dialect <database>)
-    [--description <text>] [--from-file <path> | --in-browser [--no-browser]] [--json]
+    (--host <host>... [--field <name>...] | --dialect <database> | --type client_credentials --host <host>...)
+    [--description <text>] [--from-file <path> | --in-browser [--no-browser] | --link] [--json]
 ```
 
 Stores a credential in Ronja with one `POST /api/v2/secret`, taking the value
 from a person in the one way plain HTTP cannot: without it ever being an
-argument. With `--in-browser` the CLI takes no value at all — see below.
+argument. With `--in-browser` or `--link` the CLI takes no value at all — see
+below.
 
 **Kind.**
 - `--host` (repeatable) makes an **API key**: each one is a host the value may
@@ -1489,6 +1537,14 @@ argument. With `--in-browser` the CLI takes no value at all — see below.
   makes a **database login**. The server applies the database's own list of
   fields and refuses a login missing one it needs to connect, naming it.
   `--host` and `--field` are refused beside it.
+- `--type client_credentials` makes a **client-credentials pair**, with
+  `--in-browser` or `--link` only (no value is read here). The server supplies
+  its fields: client ID, client secret, token address and an optional scope.
+  `--host` is required: the hosts its API and its token address are on; the
+  token address someone enters must be an `https` address on one of them,
+  named exactly (a `*.` host does not admit it). `--dialect` and `--field` are
+  refused beside it. `--type api_key` is the default, and refused beside
+  `--dialect`.
 
 **Where the value comes from**, decided in this order, with no fallback — and
 only once the CLI knows it is signed in, so a piped value is never read by a
@@ -1593,6 +1649,17 @@ yet (the CLI is newer)`. The result line has the terminal path's shape, with
 lengths would be — they never passed through this process; `--json` adds
 `enteredInRonja: true`.
 
+**`--link` — the value is entered by whoever holds the link.** For a value
+held by someone outside Ronja, such as a customer's IT. It makes the pending
+secret exactly as `--in-browser` step 1 does, then prepares a link to enter its
+value (`POST /api/v2/secret/<id>/value-link`) and prints it as `new-value
+--link` does (below): the id line, then the link alone on stdout. It opens
+nothing and waits for nothing. Refused beside `--in-browser`, `--from-file` or
+a value on stdin (run it with `< /dev/null` when stdin is a pipe). If the link
+cannot be prepared, the secret stays pending and the error says so and names
+`ronja secret new-value <id> --link`. `--json` prints `id`, `name`,
+`secretType`, `featureID`, `reused`, `url` and `expiresAt`.
+
 A secret's existence, its value's lengths, and deleting it stay on `ronja api`
 (`/api/v2/secret/query`, `/api/v2/secret/:id/field-lengths`,
 `-X DELETE /api/v2/secret/:id`) and in Ronja.
@@ -1601,10 +1668,12 @@ A secret's existence, its value's lengths, and deleting it stay on `ronja api`
 
 ```
 ronja secret new-value <secret-id> [--no-browser] [--json]
+ronja secret new-value <secret-id> --link [--replace] [--json]
 ```
 
-Replaces the stored value of an API key or a database login without the value
-passing through the CLI. It reads nothing from a prompt, a pipe or a file; a
+Replaces the stored value of an API key, a database login or a client-credentials
+pair (its client ID and secret; its token address and scope stay) without the
+value passing through the CLI. It reads nothing from a prompt, a pipe or a file; a
 script that already holds a value calls `PUT /api/v2/secret/:id`.
 
 1. `GET /api/v2/secret/<id>` answers `newValue`: `{url}`, the form for a new
@@ -1649,6 +1718,30 @@ script that already holds a value calls `PUT /api/v2/secret/:id`.
    is an unknown, not a failure. Exit 1 also covers step 1's refusal, an older
    server and a network failure; a script tells `auth_failed` apart by the JSON on
    stdout, which only a saved value prints.
+
+**`--link` prepares a link for whoever holds the value**, someone outside Ronja
+included, on a secret that has a value or none yet. One `POST
+/api/v2/secret/<id>/value-link {replace}`; steps 1 to 5 do not run. It opens
+nothing and does not wait. The link to Ronja's public `/connect/<token>` page
+goes alone to stdout, so `| pbcopy` carries nothing else; until when it works
+and the follow-up command (`ronja api /api/v2/secret/<id>`) go to stderr.
+`--json` prints `secretID`, `url` and `expiresAt`. It is valid 14 days and shown
+only this once; anyone holding it can enter the value once, with no Ronja
+login, so treat it as a password. Whoever holds it sets only the secret's
+listed fields: on a stored database login only its sensitive fields, and on a
+stored client-credentials pair only its client ID and secret. The link is spent
+by its one save whatever the check finds, and ends when a new value is saved
+any other way; it does not work while the secret is archived or in the trash,
+and works again if the secret is restored, so to cancel it for good prepare it
+again with `--replace` or enter a value. It works only while you may still
+change the value. Who may prepare it is who may enter a new value
+(step 1), acting as a person (a scoped API token is refused) and not while
+acting as someone else; the server's sentence is the error. A link already out
+is a 409 unless `--replace` is passed, which ends it and makes a new one.
+`--replace` without `--link`, and `--link` with `--no-browser`, are refused.
+Against a server without the route: `this Ronja server can't prepare a link to
+enter a value yet (the CLI is newer); update it, or enter the value on the
+secret's page in Ronja`.
 
 ### Connecting a service (`ronja secret connect`)
 
@@ -1725,7 +1818,9 @@ this tab."; a refused one is the backend's own error page.
    unchanged", the second reading offered only for a connect that started from
    `ready`. From the page the timeout adds that connecting there still works.
 6. **`--link` prepares the connection for someone else to finish**, for a
-   company account (`fortnox`, `hubspot`; a personal login is refused). It
+   company account (`fortnox`, `hubspot`; a personal login is refused). A
+   secret that takes a typed value gets its link from `ronja secret new-value
+   <id> --link` instead. It
    opens nothing and does not wait: steps 2 to 5 do not run. Initiate answers a
    link to Ronja's public `/connect/<token>` page, valid 14 days and shown only
    this once, and the link alone goes to stdout, so `| pbcopy` carries nothing
@@ -4017,8 +4112,16 @@ record of the rows it made or confirmed (`addressOverlay`, keyed by the other
 folder's feature, folder id and address — its stack of the same name), the
 declared kind checked against the row's as against a claim's. A deferred address
 nothing in the run deploys is refused `address_unresolved` before any write,
-saying so. Without `--allow-create` nothing is created, so nothing is deferred
-and the refusal stands; every other command resolves through the claims the
+saying so. The record holds only rows that went live: a unit whose outcome is
+not `applied` (its build failed, its folder's publish did not run, the instance
+did not answer) leaves its row out even when the row and its claim exist, so a
+folder deferring to it is refused `address_unresolved`, naming the folder that
+did not deploy it, and not attempted; its own dependents are held back in
+turn. A workflow whose row the first pass already created says so: the empty
+row stands, and the next apply writes its code whether or not that folder goes
+live, since by then the row has a claim and its address resolves at plan time.
+Without `--allow-create` nothing is created, so nothing is deferred and the
+refusal stands; every other command resolves through the claims the
 server holds and nothing else.
 
 #### Write-capable data sources and outputs
@@ -7919,7 +8022,7 @@ prints, so the preview and the run cannot disagree about what apply will attempt
 | `no_folder_roles` | a workflow folder's dry run asked `POST /workflow/validate` which Folder roles publishing its code gives, and the instance answered no `folderRoles`: it is older than this CLI, so nothing can show the roles to a person approving, and the dry run says so (`unknown`) rather than "none". Deploy once the instance is upgraded, or use a matching `ronja` |
 | `draft_open` | a workflow, data-app or module folder with no local baseline (a fresh checkout, CI, a change list's copy), whose recorded live version is still live's, while a draft of its row is open: nothing here can say what the draft holds. For a pipeline, per `.sql` file: your open draft of its table that this checkout does not record and that holds SQL or a name neither the live table nor the file holds (a draft holding either is pushed into and published, as is your own recorded draft); its unit's `draft` also carries `contentSHA256`, the draft's SQL, name and description fingerprinted, and `ronja pipeline discard <file>` is the way past it. Reported only when the draft is all that refuses: what the push would still refuse with the draft gone (the title rule against live, a workflow's runtime or language, an app's entrypoint, an app's file limit) is reported as `not_deployed` instead. A dry run's unit carries `draft` (`id`, `updatedAt`, and for a module `drafterUserID` and `updatedBy`); the real apply's line names the draft in its detail. `draft_open` was split out of `not_deployed`: a script that matched `not_deployed` for this refusal should match both. Discard the draft (`ronja wf discard`, `app discard`, `module discard`) and apply again; `ronja propose` lets your own draft through for the approval to show. A checkout with a local baseline is not refused for its own pushed draft: the push compares the draft with the baseline |
 | `orphaned_file` | rename detection: a table, metric or automation this stack binds whose file is gone, with no `moved` or `removed` entry covering it. Apply never infers a rename (which would be a create plus an orphan) or a delete from a missing file; the single-folder pipeline push only NOTES it |
-| `address_unresolved`, `address_stack_mismatch`, `address_not_adopted`, `address_folder_unreadable`, `address_not_written` | a dependency declared by address did not resolve for this stack — see "Dependencies by address" under `ronja bind`. Under `--allow-create` an address whose row the same run deploys is deferred instead (below) |
+| `address_unresolved`, `address_stack_mismatch`, `address_not_adopted`, `address_folder_unreadable`, `address_not_written` | a dependency declared by address did not resolve for this stack — see "Dependencies by address" under `ronja bind`. Under `--allow-create` an address whose row the same run deploys is deferred instead (below); a deferred one whose folder did not go live in the run is refused naming that folder, and the fix is to make that folder deploy |
 | `writes_outside_target` | an ADOPTED folder would write outside its stack's feature through something no write source of that stack binds — a docs sidecar's table prose included — see "The write gate". At plan time for a workflow or app the run would create (so a refused folder leaves no row behind), for a pipeline's docs sidecars, and for every folder in a `--dry-run`; inside the push for every write |
 | `no_write_targets` | an ADOPTED workflow folder's, or one on a stack with a Space, validate came back with no `writeTargets` at all: the instance is older than this CLI, so nothing can say where the code writes, and the gate refuses rather than admit it — upgrade the instance, use a matching `ronja`, or `sync unmanage` the stack. Its own reason so a script does not read "writes another feature" for "instance too old" |
 | `folder_missing` | a workflow folder (adopted, or on a stack with a Space) saves into a folder its publish would refuse and the deploy cannot create: a path validate cannot resolve to a Folder (a Folder id that is gone, an ambiguous feature address, a feature you do not reach, a first segment no Folder can be named), more than 16 save paths, or an existing Folder you may not give the workflow add on while it holds no save grant there. Validate reports such a target with `refusal` and without `missing`; the refusal names each save and prints the server's reason. Change the folder the save names and deploy again. A Folder missing by name (`missing`) is not refused: it is a `Folder` unit the apply creates (below). Checked only where a deploy is planned: `ronja propose` and `sync apply --dry-run` (every folder), and `sync apply` before it pushes anything. `sync check` on a stack with a Space refuses the same folders, but judges what the code may reach, not what an apply would create: a Folder missing by name shows as a `create` row only in `ronja propose` and `sync apply --dry-run`. A `pull`, `wf run`, `wf test`, `wf publish` or push of the folder goes through; the publish itself refuses a missing Folder |
@@ -8676,7 +8779,10 @@ What it does:
 5. **Prints** the counts and that the list is not sent yet ("Proposed change
    list <id>: 2 modified, 1 created, 1 database migration. Not sent yet:
    nobody has been notified."), the link to the change list, one row per
-   change (its key, its kind, its action), one `Draft <app>: <link>` line per
+   change (its key, its kind, its action), a **Release order** block listing
+   every folder planned, one per line with its kind, in the order the deploy
+   runs them, as `sync apply --dry-run` lists them (the plan uploaded does not
+   carry the order: the deploy works it out again), one `Draft <app>: <link>` line per
    app Ronja stored a draft of (the app as it will look once the list deploys,
    which the person can open from the change list too), or `Draft <app>:
    none, because <why>` for an app whose live row the person can open but not

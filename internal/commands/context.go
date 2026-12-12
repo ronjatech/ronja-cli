@@ -260,7 +260,7 @@ func printContext(resolved *config.Resolved, me *api.Me, authErr error, policy *
 		fmt.Fprintf(out, "Signed in: as a scoped token — it cannot call /api/v2/authentication/me, so who you\n")
 		fmt.Fprintf(out, "are is not shown; the calls it is scoped for still work.\n")
 	case "rejected":
-		fmt.Fprintf(out, "Signed in: NO — the stored token was rejected. Run `%s`.\n", renew)
+		fmt.Fprintf(out, "Signed in: NO — %s.\n", rejectedTokenAdvice(resolved))
 	default:
 		fmt.Fprintf(out, "Signed in: NO — run `ronja login` first.\n")
 	}

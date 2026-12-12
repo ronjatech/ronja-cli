@@ -451,11 +451,9 @@ func isDependencyKind(kind string) bool {
 //     a name there means the folder deploys with an unresolvable reference,
 //     which for a secret marker is a warning on the server and a run-time
 //     failure here.
-//   - TWO ALIASES ON ONE ID. Blueprints refuse the same shape for the same
-//     reason (rblueprint's ambiguous-bindings check), and there is a second one
-//     here: it makes the id → alias direction ambiguous, which is what any
-//     reverse mapping — reading a live row back into a folder, explaining which
-//     declaration a resource answers — has to be able to do.
+//   - TWO ALIASES ON ONE ID. It makes the id → alias direction ambiguous,
+//     and any reverse mapping — reading a live row back into a folder,
+//     explaining which declaration a resource answers — has to resolve it.
 //
 // A folder that declares nothing and binds nothing passes trivially, which is
 // every folder that exists today.

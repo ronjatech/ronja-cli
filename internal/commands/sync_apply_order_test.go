@@ -280,6 +280,153 @@ func TestApplyDefersAnAddressOnlyToARowTheRunDeploys(t *testing.T) {
 	}
 }
 
+// TestADependentOfAFailedFolderIsNotResolvedToItsRows: the base folder creates
+// its table, with its claim, and the table's build fails, so it never goes
+// live. The report deferred its address to that table: it is not attempted,
+// naming the base folder, rather than built on a row that never went live.
+func TestADependentOfAFailedFolderIsNotResolvedToItsRows(t *testing.T) {
+	f, dir := pipelineTree(t)
+	f.pipe.syncOutcomeByName["base"] = "build_failed"
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err == nil {
+		t.Fatalf("a run whose base table failed to build applied:\n%s", describeApply(report))
+	}
+	byPath := map[string]syncApplyFolderReport{}
+	for _, line := range report.Folders {
+		byPath[line.Path] = line
+	}
+	if base := byPath["pipelines/b-base"]; base.Verdict == verdictApplied {
+		t.Fatalf("the base folder applied:\n%s", describeApply(report))
+	}
+	rep := byPath["pipelines/a-report"]
+	if rep.Verdict != verdictRefused || rep.Reason != syncReasonAddressUnresolved || !strings.Contains(rep.Detail, "pipelines/b-base") {
+		t.Fatalf("the report: %s / %s / %s, want refused address_unresolved naming pipelines/b-base", rep.Verdict, rep.Reason, rep.Detail)
+	}
+	for _, u := range rep.Units {
+		if u.Outcome != unitOutcomeNotAttempted {
+			t.Fatalf("the report's %s reads %q, want not attempted", u.Path, u.Outcome)
+		}
+	}
+	if row := devRows(f, devFeature).tables["report"]; row != nil {
+		t.Fatalf("the report's table was created on a base that never went live: %+v", row)
+	}
+}
+
+// TestADependentOfAHeldBackFolderIsHeldBackToo: a third folder reads the
+// report's table by address. The base fails, so the report is not attempted,
+// and the third folder, waiting on the report, is not attempted either,
+// naming the report.
+func TestADependentOfAHeldBackFolderIsHeldBackToo(t *testing.T) {
+	f, dir := pipelineTree(t)
+	adoptedFolder(t, f, dir, "pipelines/0-top", &wfdir.Manifest{Kind: wfdir.KindPipeline, Title: "Top",
+		Dependencies: map[string]wfdir.Dependency{"report": {Kind: markers.KindTable, From: "../a-report", Address: "report.sql"}}},
+		nil, map[string]string{"top.sql": "SELECT * FROM {{ ref('report') }}\n"})
+	f.pipe.syncOutcomeByName["base"] = "build_failed"
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err == nil {
+		t.Fatalf("a run whose base table failed to build applied:\n%s", describeApply(report))
+	}
+	if got := strings.Join(report.Sequence, ","); got != "pipelines/b-base,pipelines/a-report,pipelines/0-top" {
+		t.Fatalf("sequence = %s, want base, report, top", got)
+	}
+	var top syncApplyFolderReport
+	for _, line := range report.Folders {
+		if line.Path == "pipelines/0-top" {
+			top = line
+		}
+	}
+	if top.Verdict != verdictRefused || top.Reason != syncReasonAddressUnresolved || !strings.Contains(top.Detail, "pipelines/a-report") {
+		t.Fatalf("the top folder: %s / %s / %s, want refused address_unresolved naming pipelines/a-report", top.Verdict, top.Reason, top.Detail)
+	}
+	for _, u := range top.Units {
+		if u.Outcome != unitOutcomeNotAttempted {
+			t.Fatalf("the top folder's %s reads %q, want not attempted", u.Path, u.Outcome)
+		}
+	}
+	if row := devRows(f, devFeature).tables["top"]; row != nil {
+		t.Fatalf("the top table was created on a report that was never made: %+v", row)
+	}
+}
+
+// TestASkippedRowOfAFailedFolderStillResolves: the base folder has applied
+// before, so its local baseline marks keep.sql pushed; keep.sql's claim is
+// gone, so the report's address to it defers to this run. base.sql changes and
+// its build fails. The push skipped keep.sql, whose row is live, so the
+// report resolves to it and deploys rather than being refused over the base.
+func TestASkippedRowOfAFailedFolderStillResolves(t *testing.T) {
+	skippedRowOfAFailedFolder(t, false)
+}
+
+// TestASkippedRowOfAFailedFolderStillResolvesWithNoLocalState is the same
+// from a checkout with no .ronja/, as a deploy job's is: no baseline marks
+// keep.sql pushed, and the push still finds its row up to date.
+func TestASkippedRowOfAFailedFolderStillResolvesWithNoLocalState(t *testing.T) {
+	skippedRowOfAFailedFolder(t, true)
+}
+
+func skippedRowOfAFailedFolder(t *testing.T, freshCheckout bool) {
+	t.Helper()
+	f, dir := orderTree(t)
+	base := adoptedFolder(t, f, dir, "pipelines/b-base", &wfdir.Manifest{Kind: wfdir.KindPipeline, Title: "Base",
+		Dependencies: map[string]wfdir.Dependency{"raw": {Kind: markers.KindTable}}},
+		map[string]string{"raw": "table-raw-orders"}, map[string]string{
+			"base.sql": "SELECT * FROM {{ ref('raw') }}\n",
+			"keep.sql": "SELECT * FROM {{ ref('raw') }}\n",
+		})
+	adoptedFolder(t, f, dir, "pipelines/a-report", &wfdir.Manifest{Kind: wfdir.KindPipeline, Title: "Report",
+		Dependencies: map[string]wfdir.Dependency{"keep": {Kind: markers.KindTable, From: "../b-base", Address: "keep.sql"}}},
+		nil, map[string]string{"report.sql": "SELECT * FROM {{ ref('keep') }}\n"})
+	if report, err := applyStack(t, dir, "dev", "--allow-create"); err != nil || report.Verdict != verdictApplied {
+		t.Fatalf("first apply: %v\n%s", err, describeApply(report))
+	}
+	rows := devRows(f, devFeature)
+	keep, baseRow := rows.tables["keep"], rows.tables["base"]
+	if keep == nil || baseRow == nil {
+		t.Fatalf("the first apply made no keep or base table: %v", keysOf(rows.tables))
+	}
+	f.managed.mu.Lock()
+	dropped := false
+	for id, c := range f.managed.claims {
+		if c.FolderID == testFolderID("pipelines/b-base") && c.Address == "keep.sql" {
+			delete(f.managed.claims, id)
+			dropped = true
+		}
+	}
+	f.managed.mu.Unlock()
+	if !dropped {
+		t.Fatal("no claim for keep.sql to drop")
+	}
+	writeLocal(t, base, "base.sql", "SELECT id FROM {{ ref('raw') }}\n")
+	f.pipe.syncOutcome[baseRow.ID] = "build_failed"
+	if freshCheckout {
+		dropLocalState(t, dir)
+	}
+
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err == nil {
+		t.Fatalf("a run whose base table failed to build applied:\n%s", describeApply(report))
+	}
+	byPath := map[string]syncApplyFolderReport{}
+	for _, line := range report.Folders {
+		byPath[line.Path] = line
+	}
+	if line := byPath["pipelines/b-base"]; line.Verdict == verdictApplied {
+		t.Fatalf("the base folder applied:\n%s", describeApply(report))
+	} else {
+		for _, u := range line.Units {
+			if u.Path == "keep.sql" && u.Outcome != unitOutcomeApplied {
+				t.Fatalf("the skipped keep.sql reads %q, want applied:\n%s", u.Outcome, describeApply(report))
+			}
+		}
+	}
+	if rep := byPath["pipelines/a-report"]; rep.Verdict != verdictApplied {
+		t.Fatalf("the report: %s / %s / %s, want applied on the live keep table", rep.Verdict, rep.Reason, rep.Detail)
+	}
+	if row := devRows(f, devFeature).tables["report"]; row == nil || !strings.Contains(row.Code, keep.ID) {
+		t.Fatalf("the report table does not read the live keep table %s: %+v", keep.ID, row)
+	}
+}
+
 // testFolderID is a stable folder id (a UUID's shape) for a folder path.
 func testFolderID(rel string) string {
 	h := hex.EncodeToString(func() []byte { s := sha256.Sum256([]byte(rel)); return s[:] }())
@@ -546,6 +693,83 @@ func TestPassOneCreatesNothingAFolderWouldBeRefusedFor(t *testing.T) {
 			t.Fatalf("%s applied", line.Path)
 		}
 	}
+}
+
+// TestAHeldBackWorkflowSaysItsRowWasCreated: a and b run each other, so pass
+// one creates both rows. a's code then fails to land, and b, waiting on a, is
+// held back with its empty row standing: its refusal says so, and names a.
+func TestAHeldBackWorkflowSaysItsRowWasCreated(t *testing.T) {
+	f, dir := cycleTree(t)
+	writeLocal(t, filepath.Join(dir, "workflows/a"), "extra.py", "x = 1\n")
+	f.wf.failPut["extra.py"] = 500
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err == nil {
+		t.Fatalf("applied with a's code refused:\n%s", describeApply(report))
+	}
+	if wfs := workflowsIn(f, devFeature); len(wfs) != 2 {
+		t.Fatalf("pass one made %d workflow row(s), want both:\n%s", len(wfs), describeApply(report))
+	}
+	for _, line := range report.Folders {
+		if line.Path != "workflows/b" {
+			continue
+		}
+		if line.Verdict != verdictRefused || line.Reason != syncReasonAddressUnresolved ||
+			!strings.Contains(line.Detail, "its row was created before any code was written; the next apply writes its code whether or not workflows/a goes live") {
+			t.Fatalf("b: %s / %s — %s", line.Verdict, line.Reason, line.Detail)
+		}
+		return
+	}
+	t.Fatalf("no line for workflows/b:\n%s", describeApply(report))
+}
+
+// unansweredPassOneTree is two workflows, dependent naming upstream by
+// address, so pass one creates upstream's row, and that create commits with
+// its claim while its answer times out.
+func unansweredPassOneTree(t *testing.T, dependent, upstream string) (*fakeImportInstance, string) {
+	t.Helper()
+	f, dir := orderTree(t)
+	adoptedFolder(t, f, dir, "workflows/"+dependent, &wfdir.Manifest{Kind: wfdir.KindWorkflow, Title: "Flow " + dependent, Entrypoint: "main.py",
+		Dependencies: map[string]wfdir.Dependency{"next": {Kind: markers.KindWorkflow, From: "../" + upstream}}},
+		nil, map[string]string{"main.py": "tools.runWorkflow({{ workflow('next') }})\n"})
+	adoptedFolder(t, f, dir, "workflows/"+upstream, &wfdir.Manifest{Kind: wfdir.KindWorkflow, Title: "Flow " + upstream, Entrypoint: "main.py"},
+		nil, map[string]string{"main.py": "print('" + upstream + "')\n"})
+	landOnceThenTimeOut(t, "POST", "/api/v2/workflow")
+	return f, dir
+}
+
+// assertHeldBackOnUnansweredCreate: the upstream's row and claim exist, but
+// its create was never answered, so the dependent is refused naming it rather
+// than built on a row that holds no code.
+func assertHeldBackOnUnansweredCreate(t *testing.T, f *fakeImportInstance, dir, dependent, upstream string) {
+	t.Helper()
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err == nil {
+		t.Fatalf("applied with an unanswered create:\n%s", describeApply(report))
+	}
+	if wfs := workflowsIn(f, devFeature); len(wfs) != 1 || wfs[0].Title != "Flow "+upstream {
+		t.Fatalf("want only %s's row, committed by the unanswered create; have %d:\n%s", upstream, len(wfs), describeApply(report))
+	}
+	if up := applyFolderLine(t, &report, "workflows/"+upstream); up.Verdict != verdictUnknown || up.Reason != syncReasonUnanswered {
+		t.Fatalf("%s: %s / %s — %s", upstream, up.Verdict, up.Reason, up.Detail)
+	}
+	dep := applyFolderLine(t, &report, "workflows/"+dependent)
+	if dep.Verdict != verdictRefused || dep.Reason != syncReasonAddressUnresolved || !strings.Contains(dep.Detail, "workflows/"+upstream+"'s row") {
+		t.Fatalf("%s: %s / %s — %s, want refused address_unresolved naming workflows/%s", dependent, dep.Verdict, dep.Reason, dep.Detail, upstream)
+	}
+}
+
+// TestAWorkflowWhosePassOneCreateWasNotAnsweredHoldsBackItsDependents: a
+// runs b by address and sorts before it, so a runs in pass two before b does.
+func TestAWorkflowWhosePassOneCreateWasNotAnsweredHoldsBackItsDependents(t *testing.T) {
+	f, dir := unansweredPassOneTree(t, "a", "b")
+	assertHeldBackOnUnansweredCreate(t, f, dir, "a", "b")
+}
+
+// TestAWorkflowWhosePassOneCreateWasNotAnsweredHoldsBackALaterDependent: the
+// same, with the dependent sorting after the workflow it runs.
+func TestAWorkflowWhosePassOneCreateWasNotAnsweredHoldsBackALaterDependent(t *testing.T) {
+	f, dir := unansweredPassOneTree(t, "b", "a")
+	assertHeldBackOnUnansweredCreate(t, f, dir, "b", "a")
 }
 
 // TestPlanGateRefusesAWorkflowPassOneWouldCreate: `b` is named by `a` by

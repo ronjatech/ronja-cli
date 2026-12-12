@@ -156,8 +156,8 @@ type addressEdge struct {
 	Written bool
 }
 
-// addressOverlay is in-run resolution: a row CREATED
-// earlier in the same `sync apply` resolves an address in memory, so standing a
+// addressOverlay is in-run resolution: a row CREATED earlier in the same
+// `sync apply`, once it goes live, resolves an address in memory, so standing a
 // fresh stack up is one apply rather than apply, bind, commit, apply. It is
 // keyed by the other folder's (feature, folder id, address) — the feature
 // being that folder's stack of the same name, so the key is (folder id, stack,
@@ -169,6 +169,9 @@ type addressEdge struct {
 type addressOverlay struct {
 	mu   sync.Mutex
 	rows map[string]overlayRow
+	// failed is each address whose folder ran in this run and left its row
+	// short of live, keyed as rows, to that folder's path.
+	failed map[string]string
 }
 
 // overlayRow is one row the run made or confirmed: its id and its managed kind
@@ -180,7 +183,9 @@ type overlayRow struct {
 
 type addressOverlayKey struct{}
 
-func newAddressOverlay() *addressOverlay { return &addressOverlay{rows: map[string]overlayRow{}} }
+func newAddressOverlay() *addressOverlay {
+	return &addressOverlay{rows: map[string]overlayRow{}, failed: map[string]string{}}
+}
 
 func withAddressOverlay(ctx context.Context, o *addressOverlay) context.Context {
 	return context.WithValue(ctx, addressOverlayKey{}, o)
@@ -217,7 +222,7 @@ func (o *addressOverlay) lookup(featureID, folderID, address string) (overlayRow
 }
 
 // recordFolder notes every row an ADOPTED folder's lock now records for its
-// stack — what a run just created or confirmed there.
+// stack — what pass one just created there.
 func (o *addressOverlay) recordFolder(f *folder) {
 	if o == nil || f == nil || !f.adoptedHere() {
 		return
@@ -225,6 +230,56 @@ func (o *addressOverlay) recordFolder(f *folder) {
 	for _, a := range f.Lock.ManagedAddresses(f.Stack, f.Kind) {
 		o.record(f.Binding.FeatureID, f.Manifest.ID, a.Address, a.Kind, a.ID)
 	}
+}
+
+// recordRun notes what an ADOPTED folder left once it ran. A row whose unit went live (outcome applied) answers later folders'
+// addresses; one whose unit did not is noted failed, and forgotten if pass one
+// recorded it, even though the row and its claim may exist: a folder built on
+// it would build on something that never went live. A row the run planned no
+// unit for was there before the run, and is recorded as it is.
+func (o *addressOverlay) recordRun(f *folder, line *syncApplyFolderReport) {
+	if o == nil || f == nil || !f.adoptedHere() {
+		return
+	}
+	feature, folderID := f.Binding.FeatureID, f.Manifest.ID
+	notLive := map[string]bool{}
+	for _, u := range line.Units {
+		if u.Outcome == unitOutcomeApplied {
+			continue
+		}
+		notLive[managedAddressOf(f.Kind, u.Path)] = true
+	}
+	for _, a := range f.Lock.ManagedAddresses(f.Stack, f.Kind) {
+		if !notLive[a.Address] {
+			o.record(feature, folderID, a.Address, a.Kind, a.ID)
+		}
+	}
+	if feature == "" || folderID == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for address := range notLive {
+		key := overlayKey(feature, folderID, address)
+		delete(o.rows, key)
+		o.failed[key] = line.Path
+	}
+}
+
+// failedFor is the first of a folder's deferred addresses whose folder ran in
+// this run and left that row short of live, with that folder's path.
+func (o *addressOverlay) failedFor(pending []addressPending) (addressPending, string, bool) {
+	if o == nil {
+		return addressPending{}, "", false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, d := range pending {
+		if path, ok := o.failed[overlayKey(d.FeatureID, d.FolderID, d.Address)]; ok {
+			return d, path, true
+		}
+	}
+	return addressPending{}, "", false
 }
 
 // addressPending is an address dependency that did not resolve for one reason

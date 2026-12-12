@@ -17,6 +17,17 @@ const fixtureChanges = `  weekly_copy   automation  create
   mdb-1         database    migrate
 `
 
+// fixtureReleaseOrder is the fixture's folders in the order the deploy runs
+// them, as propose prints them under the changes.
+const fixtureReleaseOrder = `
+  Release order
+    modules/sales_helpers (module)
+    pipelines/sales (pipeline)
+    workflows/sales-report (workflow)
+    apps/sales-dashboard (dataapp)
+    automations/sales (automation)
+`
+
 // TestProposePrintsTheTableAndNextStep: a new list is proposed unsent and
 // says so, then lists each change under its key and spells out describing it
 // as two commands to paste; --json carries the status, the skeleton and the
@@ -30,7 +41,7 @@ func TestProposePrintsTheTableAndNextStep(t *testing.T) {
 	}
 	want := "Proposed change list changelist-1: 1 modified, 1 created, 1 database migration. Not sent yet: nobody has been notified.\n" +
 		"  " + fakeListURL + "\n" +
-		fixtureChanges +
+		fixtureChanges + fixtureReleaseOrder +
 		"Notes dropped, since their change is no longer in this list: old-report\n" +
 		"Describe it: print it to a file, write the title, the description and a note per change, then save it:\n" +
 		"ronja propose describe changelist-1 > .change.json\n" +
@@ -153,7 +164,7 @@ func TestDescribeRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("propose --describe: %v\n%s", err, out)
 	}
-	if !strings.HasSuffix(out, fixtureChanges+"Next: ronja propose send changelist-1\n") || f.changeLists.list.title != filled.Title {
+	if !strings.HasSuffix(out, fixtureChanges+fixtureReleaseOrder+"Next: ronja propose send changelist-1\n") || f.changeLists.list.title != filled.Title {
 		t.Errorf("propose --describe did not save the description and name the send:\n%s", out)
 	}
 	out, err = runPropose_(t, dir, "--stack", "dev", "--describe", ".change.json", "--json")

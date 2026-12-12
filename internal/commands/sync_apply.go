@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -546,8 +547,9 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 
 	verdicts := make([]string, 0, len(found))
 	created := 0
-	// IN-RUN RESOLUTION: every row a folder holds once it has run (or once pass
-	// one has created it) answers the addresses later folders deferred.
+	// IN-RUN RESOLUTION: every row a folder holds once it has run and gone live
+	// (or once pass one has created it) answers the addresses later folders
+	// deferred.
 	overlay := newAddressOverlay()
 	runCtx := withAddressOverlay(ctx, overlay)
 	// A Space's refusal stops only the folders on that Space: the folder whose
@@ -584,6 +586,11 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 	run := func(i int) {
 		plan := &planned[i]
 		if stoppedBySpace(plan) {
+			// A dependent on a stack with no Space is not stopped, and would
+			// otherwise resolve the row pass one created here.
+			if !flagSyncDryRun {
+				overlay.recordRun(plan.f, &plan.line)
+			}
 			return
 		}
 		if ctx.Err() != nil {
@@ -601,16 +608,29 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 			return
 		}
 		report.Sequence = append(report.Sequence, plan.line.Path)
+		// Taken first: a folder refused here or by its step has its f cleared, and
+		// is still recorded as failed for the folders that wait on it.
+		ran := plan.f
 		if plan.f != nil && len(plan.pending) > 0 && !flagSyncDryRun {
-			// The rows it waited on exist now: resolve them in memory, and the
-			// folder's own loop re-runs its pre-flight over the result.
-			plan.f.resolveAddressDependencies(runCtx)
+			if d, failed, ok := overlay.failedFor(plan.pending); ok {
+				plan.line.Verdict, plan.line.Reason = verdictRefused, syncReasonAddressUnresolved
+				plan.line.Detail = fmt.Sprintf("%s\n  %s's row at %s did not go live in this run (or Ronja did not confirm it did), so this folder was not attempted rather than built on it",
+					plan.pendingDetail, failed, describeAddressKey(d.Address))
+				if plan.created > 0 {
+					plan.line.Detail += fmt.Sprintf("; its row was created before any code was written; the next apply writes its code whether or not %s goes live", failed)
+				}
+				plan.f = nil
+			} else {
+				// The rows it waited on exist now: resolve them in memory, and the
+				// folder's own loop re-runs its pre-flight over the result.
+				plan.f.resolveAddressDependencies(runCtx)
+			}
 		}
 		adopted := plan.f != nil && plan.f.adoptedHere()
 		lockBefore, _ := os.ReadFile(wfdir.LockPath(plan.line.Root))
 		inSpaceStep(runPlannedFolder, plan)
 		if !flagSyncDryRun {
-			overlay.recordFolder(plan.f)
+			overlay.recordRun(ran, &plan.line)
 			if lockAfter, err := os.ReadFile(wfdir.LockPath(plan.line.Root)); adopted && err == nil && !bytes.Equal(lockBefore, lockAfter) {
 				report.LocksRewritten = append(report.LocksRewritten, plan.line.Path)
 			}
@@ -639,8 +659,16 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 			if !chosen[i] || stoppedBySpace(&planned[i]) {
 				continue
 			}
+			f := planned[i].f
 			inSpaceStep(createWorkflowFirst, &planned[i])
-			overlay.recordFolder(planned[i].f)
+			if planned[i].f == nil {
+				// Recorded failed now, not when pass two reaches this folder: a
+				// dependent sorting before it runs first, and the row may have
+				// committed with its claim.
+				overlay.recordRun(f, &planned[i].line)
+			} else {
+				overlay.recordFolder(planned[i].f)
+			}
 		}
 	}
 	// PASS TWO, then what names a workflow.
@@ -2053,25 +2081,7 @@ func printSyncApply(r *syncApplyReport) {
 		return
 	}
 
-	fmt.Fprintf(out, "\n  %d %s, in %s order\n", len(r.Folders), plural(len(r.Folders), "folder"), r.Order)
-	listed := r.Folders
-	if len(r.Sequence) == len(r.Folders) {
-		byPath := map[string]syncApplyFolderReport{}
-		for _, f := range r.Folders {
-			byPath[f.Path] = f
-		}
-		listed = make([]syncApplyFolderReport, 0, len(r.Sequence))
-		for _, path := range r.Sequence {
-			listed = append(listed, byPath[path])
-		}
-	}
-	for _, f := range listed {
-		if f.Kind != "" {
-			fmt.Fprintf(out, "    %s (%s)\n", f.Path, f.Kind)
-			continue
-		}
-		fmt.Fprintf(out, "    %s\n", f.Path)
-	}
+	printApplyOrder(out, fmt.Sprintf("%d %s, in %s order", len(r.Folders), plural(len(r.Folders), "folder"), r.Order), r.Folders, r.Sequence)
 
 	heading := "Deployed"
 	if r.DryRun {
@@ -2144,6 +2154,30 @@ func printSyncApply(r *syncApplyReport) {
 			fmt.Fprintf(out, "  %d %s would be CREATED, which apply refuses by default. Deploy those folders on their own once, or re-run with --allow-create.\n",
 				left, plural(left, "row"))
 		}
+	}
+}
+
+// printApplyOrder lists the folders under heading in the order they ran,
+// sequence, or in path order when sequence does not name every folder.
+func printApplyOrder(out io.Writer, heading string, folders []syncApplyFolderReport, sequence []string) {
+	fmt.Fprintf(out, "\n  %s\n", heading)
+	listed := folders
+	if len(sequence) == len(folders) {
+		byPath := map[string]syncApplyFolderReport{}
+		for _, f := range folders {
+			byPath[f.Path] = f
+		}
+		listed = make([]syncApplyFolderReport, 0, len(sequence))
+		for _, path := range sequence {
+			listed = append(listed, byPath[path])
+		}
+	}
+	for _, f := range listed {
+		if f.Kind != "" {
+			fmt.Fprintf(out, "    %s (%s)\n", f.Path, f.Kind)
+			continue
+		}
+		fmt.Fprintf(out, "    %s\n", f.Path)
 	}
 }
 

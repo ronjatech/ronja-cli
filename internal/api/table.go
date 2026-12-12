@@ -953,7 +953,7 @@ func terminalPollFailure(id string, err error) error {
 		return fmt.Errorf("%s no longer exists while waiting for its build (%w).\n  A draft stops existing the moment it is committed or discarded, so this usually means somebody published or dropped it from the web UI while this command was watching — re-read the table to see where it landed",
 			id, err)
 	case 401:
-		return fmt.Errorf("the credential was refused while waiting for the build of %s (%w) — a token expires or is revoked whether or not a build is running, so run `ronja login` and check the table's state afterwards; the build itself continues server-side",
+		return fmt.Errorf("the credential was refused while waiting for the build of %s (%w) — a token expires or is revoked whether or not a build is running, so sign in again and check the table's state afterwards; the build itself continues server-side",
 			id, err)
 	case 403:
 		return fmt.Errorf("access to %s was refused while waiting for its build (%w) — retrying will not change that; the build itself continues server-side",

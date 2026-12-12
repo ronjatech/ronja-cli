@@ -243,3 +243,65 @@ func TestSyncCheckReportsALaterFolderOfAHeldSpaceAsNotAttempted(t *testing.T) {
 		t.Errorf("workflows/b: %s / %s — %s", later.Verdict, later.Reason, later.Detail)
 	}
 }
+
+// TestASpaceStoppedUpstreamHoldsBackADependentWithNoSpace: a, on Space Dev,
+// exists and now runs b by address, so pass one creates b's row, also on Dev.
+// a's push then meets a Space refusal, so b is not attempted and its row holds
+// no code. c runs b too, on a stack that declares no Space, so nothing stops
+// it: it is refused naming b rather than built on b's empty row.
+func TestASpaceStoppedUpstreamHoldsBackADependentWithNoSpace(t *testing.T) {
+	f, dir := orderTree(t)
+	f.featureSpace = map[string]string{devFeature: "space-dev"}
+	f.wf.spaceNames = map[string]string{"space-dev": "Dev", "space-main": "Main"}
+	f.wf.defaultSpace = "space-main"
+	onDev := func(root string) string {
+		t.Helper()
+		m := loadAnyManifest(t, root)
+		st := m.Stacks["dev"]
+		st.SpaceID, st.Space = "space-dev", "Dev"
+		m.Stacks["dev"] = st
+		if err := wfdir.SaveManifest(root, m); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	a := onDev(adoptedFolder(t, f, dir, "workflows/a", &wfdir.Manifest{Kind: wfdir.KindWorkflow, Title: "Flow a", Entrypoint: "main.py"},
+		nil, map[string]string{"main.py": "print('a')\n"}))
+	if report, err := applyStack(t, dir, "dev", "--allow-create"); err != nil || report.Verdict != verdictApplied {
+		t.Fatalf("first apply: %v\n%s", err, describeApply(report))
+	}
+	flows := workflowsIn(f, devFeature)
+	if len(flows) != 1 {
+		t.Fatalf("the first apply made %d workflows, want a's", len(flows))
+	}
+	aID := flows[0].ID
+	m := loadAnyManifest(t, a)
+	m.Dependencies = map[string]wfdir.Dependency{"next": {Kind: markers.KindWorkflow, From: "../b"}}
+	if err := wfdir.SaveManifest(a, m); err != nil {
+		t.Fatal(err)
+	}
+	writeLocal(t, a, "main.py", "tools.runWorkflow({{ workflow('next') }})\n")
+	onDev(adoptedFolder(t, f, dir, "workflows/b", &wfdir.Manifest{Kind: wfdir.KindWorkflow, Title: "Flow b", Entrypoint: "main.py"},
+		nil, map[string]string{"main.py": "print('b')\n"}))
+	adoptedFolder(t, f, dir, "workflows/c", &wfdir.Manifest{Kind: wfdir.KindWorkflow, Title: "Flow c", Entrypoint: "main.py",
+		Dependencies: map[string]wfdir.Dependency{"next": {Kind: markers.KindWorkflow, From: "../b"}}},
+		nil, map[string]string{"main.py": "tools.runWorkflow({{ workflow('next') }})\n"})
+	f.spaceEchoMissing = map[string]bool{"POST /api/v2/workflow/" + aID + "/checkout": true}
+
+	report, err := applyStack(t, dir, "dev", "--allow-create")
+	if err == nil {
+		t.Fatalf("applied with a Space refusal:\n%s", describeApply(report))
+	}
+	if b := applyFolderLine(t, &report, "workflows/b"); b.Reason != syncReasonSpaceHeaderUnsupported || !strings.Contains(b.Detail, "not attempted after its row was created: workflows/a") {
+		t.Fatalf("b, after a met the refusal: %s / %s — %s\n%s", b.Verdict, b.Reason, b.Detail, describeApply(report))
+	}
+	c := applyFolderLine(t, &report, "workflows/c")
+	if c.Verdict != verdictRefused || c.Reason != syncReasonAddressUnresolved || !strings.Contains(c.Detail, "workflows/b's row") {
+		t.Fatalf("c: %s / %s — %s, want refused address_unresolved naming workflows/b", c.Verdict, c.Reason, c.Detail)
+	}
+	for _, wf := range workflowsIn(f, devFeature) {
+		if wf.Title == "Flow c" {
+			t.Fatalf("c's row was created on b's empty row: %+v", wf)
+		}
+	}
+}

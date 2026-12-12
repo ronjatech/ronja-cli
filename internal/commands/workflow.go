@@ -201,7 +201,12 @@ func confirmFeatureIn(ctx context.Context, featureID string, resolved *config.Re
 			featureID, describeTarget(resolved), err)
 		return nil
 	}
-	if status := api.StatusOf(err); status == http.StatusUnauthorized || status == http.StatusForbidden {
+	if api.StatusOf(err) == http.StatusUnauthorized {
+		fmt.Fprintf(os.Stderr, "  Note: could not confirm feature %s is reachable in %s — %s; the first push will check.\n",
+			featureID, describeTarget(resolved), rejectedTokenAdvice(resolved))
+		return nil
+	}
+	if status := api.StatusOf(err); status == http.StatusForbidden {
 		fmt.Fprintf(os.Stderr, "  Note: could not confirm feature %s is reachable in %s — this credential may not read features (HTTP %d); the first push will check.\n",
 			featureID, describeTarget(resolved), status)
 		return nil
