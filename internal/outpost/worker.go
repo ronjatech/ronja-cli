@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ronjatech/ronja-cli/internal/update"
@@ -44,6 +45,8 @@ type Worker struct {
 	RequestPath string
 	// Network is the outpost's tunnel; nil holds none.
 	Network *Network
+	// debugf, set only by Foreground, prints each report and its answer.
+	debugf func(format string, args ...any)
 
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) bool
@@ -129,6 +132,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		w.debugReport(r, ans, err)
 		at := now()
 		st.Version, st.UpdatedAt = Version, at
 		var wait time.Duration
@@ -199,6 +203,37 @@ func (w *Worker) applyNetwork(ans ReportAnswer, st *State) {
 		st.LastError = "the tunnel: " + err.Error()
 	}
 	st.Relays = w.Network.Relays()
+}
+
+func (w *Worker) debugReport(r Report, ans ReportAnswer, err error) {
+	if w.debugf == nil {
+		return
+	}
+	answering := 0
+	for _, c := range r.Checks {
+		if c.Answers {
+			answering++
+		}
+	}
+	sent := fmt.Sprintf("report: version %s, %d relays held, %d of %d checks answer", r.Version, r.Tunnels, answering, len(r.Checks))
+	if err != nil {
+		w.debugf("%s → %v", sent, err)
+		return
+	}
+	got := "not confirmed"
+	switch {
+	case ans.Revoked:
+		got = "revoked"
+	case ans.Confirmed:
+		got = "confirmed"
+	}
+	if len(ans.Relays) > 0 {
+		got += "; relays " + strings.Join(ans.Relays, ", ")
+	}
+	if ans.WantedVersion != "" {
+		got += "; wants " + ans.WantedVersion
+	}
+	w.debugf("%s → Ronja: %s", sent, got)
 }
 
 // backoffDelay is the wait after the n-th failure in a row: 10 s doubling to

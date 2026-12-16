@@ -5,8 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -262,7 +265,7 @@ func TestDNSAnswersOnlyNamesBothListsName(t *testing.T) {
 	} {
 		f := &forwarder{machineAll: c.machineAll, machineDNS: c.machineDNS, lookup: lookup, logf: t.Logf}
 		var p dnsmessage.Parser
-		h, err := p.Start(f.answerDNS(dnsQuery(t, c.name), []string{"factory.local"}))
+		h, err := p.Start(f.answerDNS(dnsQuery(t, c.name), "run-1", []string{"factory.local"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -349,5 +352,75 @@ func TestStatusShowsTheRelaysHeld(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, b.String())
 		}
+	}
+}
+
+// The service's network has no debug printer and prints nothing new. With
+// one, it prints each connection's target and bytes each way, the tunnel's
+// handshake and each DNS answer: never what a connection carried, nor a key.
+func TestTheDebugPrinterShowsTargetsAndBytesNeverPayload(t *testing.T) {
+	const payload = "payload-7Rq2xV"
+	for _, printer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("printer %v", printer), func(t *testing.T) {
+			port, ended := lanServer(t)
+			ranges := []Range{{CIDR: "10.20.0.0/24", Ports: []int{int(port)}}}
+			logs, debug := &syncBuffer{}, &syncBuffer{}
+			fx := newTunnelFixture(t, false, Reach{Ranges: ranges}, port, func(n *Network) {
+				n.logf = logs.printf
+				if printer {
+					n.debugf = debug.printf
+				}
+			})
+			fx.present(t, ranges)
+			c, err := fx.dialTCP(port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Write([]byte(payload)); err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, len(payload))
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if _, err := io.ReadFull(c, buf); err != nil {
+				t.Fatal(err)
+			}
+			c.Close()
+			select {
+			case <-ended:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the LAN connection did not end")
+			}
+
+			fx.n.mu.Lock()
+			f := fx.n.fwd
+			fx.n.mu.Unlock()
+			f.lookup = func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("10.20.0.14")}, nil
+			}
+			f.machineAll = true
+			f.answerDNS(dnsQuery(t, "sql01.factory.local."), "run-1", []string{"factory.local"})
+
+			target := fmt.Sprintf("10.20.0.14:%d", port)
+			if printer {
+				closed := fmt.Sprintf("run run-1 → tcp %s closed: %d bytes sent, %d received", target, len(payload), len(payload))
+				eventually(t, 5*time.Second, func() bool { return strings.Contains(debug.String(), closed) }, "the printer shows the connection closed with its bytes")
+				for _, want := range []string{"run run-1 → tcp " + target + " opened", "tunnel: ", "Received handshake initiation",
+					"run run-1: DNS TypeA sql01.factory.local. → RCodeSuccess [10.20.0.14]"} {
+					if !strings.Contains(debug.String(), want) {
+						t.Errorf("the printer lacks %q:\n%s", want, debug)
+					}
+				}
+			}
+			for _, leak := range []string{target, "handshake", "DNS", "→"} {
+				if strings.Contains(logs.String(), leak) {
+					t.Errorf("the service's log prints %q:\n%s", leak, logs)
+				}
+			}
+			for _, secret := range []string{payload, hex.EncodeToString(fx.n.privRaw), base64.StdEncoding.EncodeToString(fx.n.privRaw)} {
+				if strings.Contains(logs.String()+debug.String(), secret) {
+					t.Errorf("printed %q", secret)
+				}
+			}
+		})
 	}
 }

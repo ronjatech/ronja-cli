@@ -444,11 +444,12 @@ func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult,
 				return nil, err
 			}
 		}
+		verdict := judgeValidation(validated, false, nil)
 		result.Findings = validated.Findings
-		result.DroppedBindings = droppedBindings(validated.Findings)
+		result.DroppedBindings = verdict.dropped
 		result.DroppedBindingsAllowed = opts.AllowDroppedBindings
-		if !validated.OK() {
-			result.Error = countErrors(validated)
+		if verdict.refusal != "" {
+			result.Error = verdict.refusal
 			return result, fmt.Errorf("%s", result.Error)
 		}
 		printPushFindingLines(os.Stderr, validated.Findings)
@@ -765,31 +766,29 @@ func validateWorkflowCandidate(ctx context.Context, client *api.Client, f *folde
 	if f.Manifest.ManagesParameters() {
 		validateParams = f.wireParameters()
 	}
-	posted := validateFilesOf(f.Codec, local)
-	validated, err := client.ValidateWorkflowFiles(ctx, api.ValidateInput{
-		FeatureID:   featureID,
-		Entrypoint:  f.Manifest.Entrypoint,
-		Parameters:  validateParams,
-		PipPackages: f.Manifest.DeclaredPipPackages(),
-		Files:       posted,
-		// The runtime the folder DECLARES, including on a push to a workflow
-		// that already exists — where it is both what the metadata patch may
-		// RAISE the row to (never lowered) and, either way, the runtime this
-		// candidate's author wrote for. Validating against the row's instead
-		// would check the code about to be upgraded past. On a create the
-		// folder always declares one by now (step 2c); an unpinned folder
-		// pushed to an existing row is checked against the row's. See
-		// Manifest.RuntimeForValidate.
-		RuntimeVersion: f.Manifest.RuntimeForValidate(existing.Workflow),
-		Language:       languageOnTheWire(f.Manifest),
-	})
+	workflowID := ""
+	if existing.Workflow != nil {
+		workflowID = existing.Workflow.ID
+	}
+	runtime, err := validateRuntime(ctx, client, f, existing.Workflow)
+	if err != nil {
+		return nil, nil, err
+	}
+	in := workflowGateInput(f, featureID, local, validateParams, runtime, workflowID)
+	validated, err := client.ValidateWorkflowFiles(ctx, in)
 	if err == nil {
-		return posted, validated, nil
+		return in.Files, validated, nil
 	}
 	// No verdict on the folder, so neither feature advice nor --no-validate
 	// would help.
 	if _, refused := asSpaceEntry(err); refused {
 		return nil, nil, err
+	}
+	if workflowNotFound(err, in) {
+		return nil, nil, workflowGone(f)
+	}
+	if r := workflowMovedOut(ctx, f, err, in); r != nil {
+		return nil, nil, r
 	}
 	// The feature this folder names is not one this credential can use.
 	// Reported HERE and not only at create, because validate runs FIRST on the
@@ -1009,6 +1008,62 @@ func droppedBindings(findings []api.ValidateFinding) []string {
 		out = append(out, fmt.Sprintf("%s — %s", f.Path, f.Message))
 	}
 	return out
+}
+
+// validationVerdict is the deploy's verdict on a workflow folder's validation:
+// refusal stops the push before its first write, and dropped are the bindings
+// it lands without and then refuses (refuseDroppedBindings). admitted are the
+// errors a proposal lets through (judgeValidation).
+type validationVerdict struct {
+	refusal  string
+	dropped  []string
+	admitted []api.ValidateFinding
+}
+
+// judgeValidation is that verdict, which the push's step 3 and the dry run
+// both take. atPropose admits what the list being planned may resolve
+// (admittedAtPropose); pending are the folder's aliases this run creates
+// first.
+func judgeValidation(v *api.ValidateResult, atPropose bool, pending []addressPending) validationVerdict {
+	out := validationVerdict{dropped: droppedBindings(v.Findings)}
+	var refused []string
+	for _, f := range v.Errors() {
+		if atPropose && admittedAtPropose(f, pending) {
+			out.admitted = append(out.admitted, f)
+			continue
+		}
+		refused = append(refused, fmt.Sprintf("%s: %s", findingPath(f), f.Message))
+	}
+	if n := len(refused); n > 0 {
+		if n > 3 {
+			refused = append(refused[:3], fmt.Sprintf("and %d more", n-3))
+		}
+		out.refusal = fmt.Sprintf("%d %s — %s — nothing was saved", n, plural(n, "error"), strings.Join(refused, "; "))
+	}
+	return out
+}
+
+// admittedAtPropose reports an error the list being planned may clear: an
+// unresolved_* marker naming its row by something other than an id, which the
+// list may create, or a malformed_marker naming an alias pending in this run,
+// which the deploy rewrites to the id of the row it creates first. The server
+// calls an alias in an id-only family (module, workflow, agent…) malformed,
+// not unresolved. Any other non-id stays refused: no list makes a typo
+// resolve, and the deploy rewrites only the aliases it resolves. A marker that
+// does not scan names nothing this can vouch for.
+func admittedAtPropose(f api.ValidateFinding, pending []addressPending) bool {
+	found := markers.Scan(f.Marker)
+	if len(found) == 0 {
+		return false
+	}
+	o := found[0]
+	switch {
+	case strings.HasPrefix(f.Code, "unresolved_"):
+		return !markers.IsResourceID(o.Family.Kind, o.Arg)
+	case f.Code == "malformed_marker":
+		return slices.ContainsFunc(pending, func(p addressPending) bool { return p.Kind == o.Family.Kind && p.Alias == o.Arg })
+	}
+	return false
 }
 
 // refuseDroppedBindings is the non-zero exit a landed-but-broken push owes its
@@ -2143,9 +2198,10 @@ func (r *pushResult) refusedByValidation() bool {
 
 func printPushReport(r *pushResult) {
 	out := os.Stdout
+	// The refusal itself, which lists the errors, is the command's error line.
 	if r.refusedByValidation() {
 		printFindings(out, r.Findings)
-		fmt.Fprintf(out, "\n  Nothing was pushed — %s\n", r.Error)
+		fmt.Fprintln(out, "\n  Nothing was pushed.")
 		return
 	}
 

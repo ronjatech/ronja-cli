@@ -531,6 +531,36 @@ func TestLifecycleVerbsHitTheRightRoutes(t *testing.T) {
 	}
 }
 
+func TestACommitHoldingReadersAsksToDeferAndReadsTheAnswer(t *testing.T) {
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_, _ = w.Write([]byte(`{"draftVersionChecked":false,"cascade":"deferred"}`))
+	}))
+	t.Cleanup(srv.Close)
+	echo, err := New(srv.URL, "test-token").CommitTableDraftHoldingReaders(context.Background(), "table-draft-1", "", "")
+	if err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if query != "cascade=defer" || echo.Cascade != CascadeDeferred {
+		t.Fatalf("query %q, cascade %q; want cascade=defer answered deferred", query, echo.Cascade)
+	}
+}
+
+func TestReleaseCascadeNamesTheTables(t *testing.T) {
+	var got []capture
+	client := serveCapturing(t, 200, `{"released":["table-a"],"notPending":["table-b"]}`, &got)
+	if err := client.ReleaseCascade(context.Background(), []string{"table-a", "table-b"}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if len(got) != 1 || got[0].method != "POST" || got[0].path != "/api/v2/feature/model/cascade" {
+		t.Fatalf("request = %+v", got)
+	}
+	if ids, _ := got[0].body["tableIds"].([]any); len(ids) != 2 {
+		t.Fatalf("sent %v", got[0].body)
+	}
+}
+
 // ── The poll loop ───────────────────────────────────────────────────────────
 
 func fastPoll(c *Client) *Client {

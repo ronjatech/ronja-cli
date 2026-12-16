@@ -126,9 +126,9 @@ func TestWriteGateRefusesAFolderThePublishWouldRefuseOnlyAtPlan(t *testing.T) {
 
 // A live workflow whose Folder was deleted can still be pulled, run and
 // pushed: none of them deploys it. The dry run a proposal makes plans the
-// Folder's create. Only the plan's gate names the bound workflow, so the
-// server resolves its folders as its publish would; a pull's and a run's
-// refuse no missing Folder and name none.
+// Folder's create. The plan's gate and every push, a pull's anchoring push
+// included, name the bound workflow, so the server resolves its folders as
+// its publish would; a run's names none, and none refuses a missing Folder.
 func TestAMissingFolderIsPlannedOnlyByTheDeploy(t *testing.T) {
 	f, dir := gatedTree(t)
 	f.wf.folders = []fakeFolder{{ID: "fld-reports", Name: "Reports", FeatureID: importFeature}}
@@ -147,11 +147,14 @@ func TestAMissingFolderIsPlannedOnlyByTheDeploy(t *testing.T) {
 		}
 		f.wf.validated = nil
 	}
+	f.wf.mu.Lock()
+	f.wf.validated = nil
+	f.wf.mu.Unlock()
 	for _, args := range [][]string{{"wf", "pull", "--force"}, {"wf", "run"}, {"wf", "push"}} {
 		if out, err := runCLI(t, root, args...); err != nil {
 			t.Fatalf("%v of a live row saving into a missing Folder: %v\n%s", args, err, out)
 		}
-		namedTheWorkflow(args[1], false)
+		namedTheWorkflow(args[1], args[1] != "run")
 	}
 	report, err := applyStack(t, dir, "main", "--dry-run", "--allow-create")
 	if err != nil || !slices.Contains(folderUnits(report), "workflows/sales-report create Exports") {

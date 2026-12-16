@@ -256,7 +256,7 @@ func appIdempotenceFixture(t *testing.T) idempotenceFixture {
 			commits: func() int { return len(f.committed) },
 			webPublish: func(content string) {
 				f.snapshotHead("app-1")
-				f.files["app-1"] = []api.DataAppFile{{DataAppID: "app-1", Path: "App.tsx", Content: content}}
+				f.files["app-1"] = []api.DataAppFile{{DataAppID: "app-1", Path: "App.tsx", Content: content}, {DataAppID: "app-1", Path: appIconPath, Content: testAppIcon}}
 				f.versions["app-1"] = append([]api.DataApp{{ID: "dav-web", CreatedBy: fakePrincipal, CommittedAt: webPublishedAt()}}, f.versions["app-1"]...)
 			},
 			liveMain: liveMain,
@@ -389,11 +389,13 @@ func writesIn(requests []string) []string {
 // writesBesidesGate is writesIn without the write gate's own request: POST
 // /workflow/validate persists nothing, and an ADOPTED workflow folder's gate
 // asks it on every deploy and every dry run, changed or not. A classic folder
-// sends none when nothing changed, which writesIn still holds it to.
+// sends none when nothing changed, which writesIn still holds it to. Nor POST
+// /dataapp/compile, which a dry run asks for each changed app and which
+// persists nothing either.
 func writesBesidesGate(requests []string) []string {
 	var out []string
 	for _, w := range writesIn(requests) {
-		if w != "POST /api/v2/workflow/validate" {
+		if w != "POST /api/v2/workflow/validate" && w != "POST /api/v2/dataapp/compile" {
 			out = append(out, w)
 		}
 	}

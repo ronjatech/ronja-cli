@@ -190,6 +190,28 @@ func TestDryRunAgreesWithApply(t *testing.T) {
 			fx.draftKind.retitle(t, "Quarterly report")
 			asCopy(t, fx)
 		}, true, ""},
+		"copy: validate answers an error": {[]string{"workflow"}, func(t *testing.T, fx idempotenceFixture) {
+			fx.wf.validate = &api.ValidateResult{Findings: []api.ValidateFinding{{Severity: api.SeverityError, Code: "mixed_ref_style", Message: "zz broken", Path: "main.py"}}}
+			fx.edit(t)
+			asCopy(t, fx)
+		}, true, syncReasonNotDeployed},
+		// The server reports it only when the request names the live workflow.
+		"copy: a code change on a retired runtime": {[]string{"workflow"}, func(t *testing.T, fx idempotenceFixture) {
+			fx.wf.validateFor = func(in api.ValidateInput) *api.ValidateResult {
+				if in.WorkflowID != "wf-1" {
+					return nil
+				}
+				return &api.ValidateResult{Findings: []api.ValidateFinding{{Severity: api.SeverityError, Code: "retired_runtime_code_change", Path: "main.py",
+					Message: `this changes the code of a runtime-1 workflow (it differs from the live workflow in file "main.py"); runtime 1 and 2 are retired`}}}
+			}
+			fx.edit(t)
+			asCopy(t, fx)
+		}, true, syncReasonNotDeployed},
+		"copy: the app does not compile": {[]string{"data app"}, func(t *testing.T, fx idempotenceFixture) {
+			fx.app.validateFails = "the draft does not compile: App.tsx:1:1: Unexpected token"
+			fx.edit(t)
+			asCopy(t, fx)
+		}, true, syncReasonNotDeployed},
 	}
 	fixtures := draftKindFixtures()
 	for name, r := range rows {

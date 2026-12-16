@@ -33,6 +33,7 @@ func swapLimitFile(t *testing.T, root string, from, to int) {
 // cloneAppOf150 is a folder cloned from a live app of 150 files.
 func cloneAppOf150(t *testing.T, f *fakeAppInstance) (root string) {
 	t.Helper()
+	f.iconless = true
 	live := []api.DataAppFile{{Path: "App.tsx", Content: "live\n"}}
 	for i := 1; i < 150; i++ {
 		live = append(live, api.DataAppFile{Path: limitPath(i), Content: "export {};\n"})

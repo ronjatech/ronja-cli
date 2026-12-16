@@ -12,6 +12,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -63,9 +64,10 @@ type ValidateFile struct {
 // what makes "iterate an existing script to green before the first push"
 // possible; a WorkflowID only says which live workflow the files are for.
 //
-// Parameters and PipPackages are omitempty: the server reads an absent list
-// as none, which is also what an empty one says, so a folder declaring none and
-// a folder that does not manage the key send the same bytes.
+// Parameters and PipPackages go up as the push's PUT sends them: nil is left
+// out, which the server reads as the live workflow's list, and an empty list
+// goes up as [], which says none (MarshalJSON). Validate judges a retired
+// runtime's package or parameter change on that difference.
 //
 // RuntimeVersion is omitempty for a third reason: the server reads an absent
 // value as 1, so a v1 candidate's request bytes stay exactly what they were
@@ -90,6 +92,24 @@ type ValidateInput struct {
 	// Language is sent only for a js candidate, so a python request's bytes stay
 	// what every instance has always read.
 	Language string `json:"language,omitempty"`
+}
+
+// MarshalJSON sends a non-nil empty Parameters or PipPackages as [] rather than
+// dropping it with the nil one.
+func (in ValidateInput) MarshalJSON() ([]byte, error) {
+	type wire ValidateInput
+	out := struct {
+		wire
+		Parameters  *[]WorkflowParameter `json:"parameters,omitempty"`
+		PipPackages *[]string            `json:"pipPackages,omitempty"`
+	}{wire: wire(in)}
+	if in.Parameters != nil {
+		out.Parameters = &in.Parameters
+	}
+	if in.PipPackages != nil {
+		out.PipPackages = &in.PipPackages
+	}
+	return json.Marshal(out)
 }
 
 // ValidateFinding mirrors rworkflow.ValidateFinding: one problem, attributed to
@@ -539,6 +559,8 @@ const DraftChangedCode = "draft_changed"
 // sent. DraftVersionChecked is false from a Ronja that ignores the field.
 type DraftVersionEcho struct {
 	DraftVersionChecked bool `json:"draftVersionChecked"`
+	// Cascade is a table commit's: "deferred" when its readers are held.
+	Cascade string `json:"cascade,omitempty"`
 }
 
 // DraftVersion is a draft's updatedAt as IfDraftVersion carries it.

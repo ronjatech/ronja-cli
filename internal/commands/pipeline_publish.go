@@ -86,7 +86,7 @@ folder has local changes that are not in the drafts.`,
 			if err != nil {
 				return err
 			}
-			result, err := runPipelinePublish(cmd.Context(), f, args, noRequestReview, overwriteRemote, false)
+			result, err := runPipelinePublish(cmd.Context(), f, args, noRequestReview, overwriteRemote, false, nil)
 			// Emitted even on failure, exactly like push: a refusal that carries a
 			// result is one the caller has to be able to READ.
 			printManagedNotices(f.notices)
@@ -213,7 +213,9 @@ func pipelineStagedDrafts(inst *wfdir.InstanceState) []string {
 	return out
 }
 
-func runPipelinePublish(ctx context.Context, f *folder, args []string, noRequestReview, overwriteRemote, checkDraft bool) (*pipelinePublishResult, error) {
+// commit is sync apply's commit of a table's draft (publishRouting.commit);
+// nil commits as `pipeline publish` does.
+func runPipelinePublish(ctx context.Context, f *folder, args []string, noRequestReview, overwriteRemote, checkDraft bool, commit tableCommit) (*pipelinePublishResult, error) {
 	client := f.client()
 	result := &pipelinePublishResult{
 		FeatureID: f.Binding.FeatureID,
@@ -327,7 +329,7 @@ func runPipelinePublish(ctx context.Context, f *folder, args []string, noRequest
 	// off the draft's own GET per table — rather than by trying a commit and
 	// reading the rejection prose. Matching on an error message is how a client
 	// silently starts doing the wrong thing the day somebody rewords it.
-	routing := publishRouting{NoRequestReview: noRequestReview, OverwriteRemote: overwriteRemote, CheckDraft: checkDraft,
+	routing := publishRouting{NoRequestReview: noRequestReview, OverwriteRemote: overwriteRemote, CheckDraft: checkDraft, commit: commit,
 		callerAdmin: sync.OnceValues(func() (bool, error) { return callerIsAdmin(ctx, client) })}
 	if f.Binding.FeatureID != "" {
 		shared, err := featureIsShared(ctx, client, f.Binding.FeatureID)
@@ -749,9 +751,22 @@ type publishRouting struct {
 	// folder's file, under the version that check read
 	// (sync_apply_draft_version.go).
 	CheckDraft bool
+	// commit, set by `sync apply`, commits a table's draft holding the tables
+	// that read it until the run releases them (folderTables.commit).
+	commit tableCommit
 	// callerAdmin is the signed-in caller's admin role, read at most once per
 	// run and only for a draft without canDecide.
 	callerAdmin func() (bool, error)
+}
+
+// tableCommit commits the draft draftID of the table tableID at path.
+type tableCommit func(ctx context.Context, client *api.Client, path, tableID, draftID, confirmHeadVersionID, ifDraftVersion string) (api.DraftVersionEcho, error)
+
+func (r publishRouting) commitDraft(ctx context.Context, client *api.Client, path, tableID, draftID, confirmHeadVersionID, ifDraftVersion string) (api.DraftVersionEcho, error) {
+	if r.commit != nil {
+		return r.commit(ctx, client, path, tableID, draftID, confirmHeadVersionID, ifDraftVersion)
+	}
+	return client.CommitTableDraft(ctx, draftID, confirmHeadVersionID, ifDraftVersion)
 }
 
 // reviewUpFront is the decision taken from the facts: a shared feature, a
@@ -925,7 +940,7 @@ func publishOneTable(ctx context.Context, client *api.Client, f *folder, codec p
 	// somebody else's work was discarded, so it must not be reported by a run
 	// that then refuses because it could not prove the commit landed at all.
 	overwroteVersionID := ""
-	echo, commitErr := client.CommitTableDraft(ctx, draft.ID, "", ifVersion)
+	echo, commitErr := routing.commitDraft(ctx, client, path, out.TableID, draft.ID, "", ifVersion)
 	if err := draftChangedError(draft.ID, commitErr); err != nil {
 		return refuse("%v", err)
 	}
@@ -973,7 +988,7 @@ func publishOneTable(ctx context.Context, client *api.Client, f *folder, codec p
 		}
 		fmt.Fprintf(os.Stderr, "  --overwrite-remote: committing %s over version %s of %s, discarding what it changed.\n", path, head.HeadVersionID, out.TableID)
 		var err error
-		if echo, err = client.CommitTableDraft(ctx, draft.ID, head.HeadVersionID, ifVersion); err != nil {
+		if echo, err = routing.commitDraft(ctx, client, path, out.TableID, draft.ID, head.HeadVersionID, ifVersion); err != nil {
 			if err := draftChangedError(draft.ID, err); err != nil {
 				return refuse("%v", err)
 			}

@@ -270,7 +270,8 @@ func (c *Client) GetDataAppFile(ctx context.Context, id, path string) (*DataAppF
 }
 
 // DeleteDataAppFile removes one file. The server refuses to delete the
-// entrypoint; its message is passed through rather than second-guessed.
+// entrypoint and the root icon.svg; its message is passed through rather than
+// second-guessed.
 //
 // baseSha256 asserts what is being deleted, and nil sends NO BODY AT ALL rather
 // than `{}` — the route took none before preconditions existed, and an
@@ -342,8 +343,8 @@ type DataAppWarning struct {
 // from the app's own publish response and from what Ronja tells the user in
 // chat.
 type DataAppAudience struct {
-	// Reach is "author" (a private feature — an audience of one) or
-	// "organization" (everyone in the org can open it).
+	// Reach is "organization", "groups", "admins", "unknown" or "author";
+	// rdataapp.AudienceSummary documents each.
 	Reach string `json:"reach"`
 	// FeatureName is the feature that DECIDES the reach; an app has no scope of
 	// its own.

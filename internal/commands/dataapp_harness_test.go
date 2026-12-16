@@ -123,6 +123,17 @@ type fakeAppInstance struct {
 	// is not worth reimplementing here.
 	kitNotFoundBody string
 
+	// compileAnswers is the queue POST /dataapp/compile walks, one entry per
+	// call. Past its end the route compiles as the draft build would: not when
+	// validateFails holds a compile refusal, else cleanly. compileBodies is each
+	// call's body as it crossed the wire.
+	compileAnswers []fakeCompileAnswer
+	compileBodies  [][]byte
+
+	// iconless makes AddApp add live apps with no icon, as an app made before
+	// icons were required may be.
+	iconless bool
+
 	// --- failure injection -------------------------------------------------
 	// compileFails maps a file path to the diagnostics its PUT reports. The
 	// write still SUCCEEDS — that is the whole point of the 200 — so this
@@ -155,6 +166,8 @@ type fakeAppInstance struct {
 	// RECONCILING read is made to fail: the CLI asks what the server holds after
 	// an uncertain write, and a read that fails too leaves the outcome unknown.
 	failGetFile map[string]int
+	// failGetApp maps a row id to a status its GET :id answers with.
+	failGetApp map[string]int
 	// failFileList maps a row id to a status its GET :id/files answers with.
 	failFileList map[string]int
 	// failPutAfterWrite fails a PUT with the given status AFTER the row has been
@@ -361,6 +374,11 @@ func (f *fakeAppInstance) AddApp(app *api.DataApp, files ...api.DataAppFile) *ap
 		app.BundleFileKey = "dataapp/" + app.ID + ".html"
 	}
 	app.Normalize()
+	// A live app has an icon unless the test is about one made before icons
+	// were required.
+	if app.Lifecycle == api.LifecycleLive && !f.iconless && !slices.ContainsFunc(files, func(file api.DataAppFile) bool { return file.Path == appIconPath }) {
+		files = append(files, api.DataAppFile{Path: appIconPath, Content: testAppIcon})
+	}
 	for i := range files {
 		if files[i].UpdatedAt.IsZero() {
 			files[i].UpdatedAt = app.UpdatedAt
@@ -504,6 +522,11 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if path == "compile" && r.Method == http.MethodPost {
+		f.serveCompile(w, r)
+		return
+	}
+
 	id, rest, _ := strings.Cut(path, "/")
 	switch {
 	case rest == "draft":
@@ -621,6 +644,10 @@ func (f *fakeAppInstance) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"dataAppID": id, "markedForDeletion": true})
 
 	case rest == "":
+		if status := f.failGetApp[id]; status != 0 {
+			http.Error(w, `{"error":"boom"}`, status)
+			return
+		}
 		app, ok := f.apps[id]
 		if !ok {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
@@ -900,6 +927,40 @@ func (f *fakeAppInstance) serveCheckout(w http.ResponseWriter, liveID string) {
 	f.writeRow(w, draft)
 }
 
+// fakeCompileAnswer is one staged answer of POST /dataapp/compile.
+type fakeCompileAnswer struct {
+	status     int
+	body       string
+	retryAfter string
+}
+
+func (f *fakeAppInstance) serveCompile(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		f.t.Fatalf("read the compile body: %v", err)
+	}
+	f.compileBodies = append(f.compileBodies, body)
+	if len(f.compileAnswers) > 0 {
+		a := f.compileAnswers[0]
+		f.compileAnswers = f.compileAnswers[1:]
+		if a.retryAfter != "" {
+			w.Header().Set("Retry-After", a.retryAfter)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !json.Valid([]byte(a.body)) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		w.WriteHeader(a.status)
+		_, _ = io.WriteString(w, a.body)
+		return
+	}
+	if f.validateFails != "" && f.validateStatus < 500 {
+		writeJSON(w, map[string]any{"compiled": false, "compileError": map[string]any{"message": f.validateFails, "diagnostics": []any{}}})
+		return
+	}
+	writeJSON(w, map[string]any{"compiled": true})
+}
+
 // serveValidate models the FIXED handler: it always recompiles, so a draft whose
 // source does not compile is refused however stale its bundle key is.
 func (f *fakeAppInstance) serveValidate(w http.ResponseWriter, id string) {
@@ -1050,6 +1111,10 @@ func (f *fakeAppInstance) serveFile(w http.ResponseWriter, r *http.Request, id, 
 			http.Error(w, `{"error":"boom"}`, status)
 			return
 		}
+		if filePath == appIconPath {
+			http.Error(w, `{"error":"An app's icon can be replaced, never removed: write a new icon.svg to change it."}`, http.StatusBadRequest)
+			return
+		}
 		target := f.mutationTarget(id)
 		if f.refusePrecondition(w, target, filePath, body.BaseSha256) {
 			return
@@ -1060,11 +1125,7 @@ func (f *fakeAppInstance) serveFile(w http.ResponseWriter, r *http.Request, id, 
 			http.Error(w, `{"error":"upload bundle: boom"}`, status)
 			return
 		}
-		resp := map[string]any{"dataAppID": target}
-		if filePath == "icon.svg" {
-			resp["status"] = "icon_deleted"
-		}
-		writeJSON(w, resp)
+		writeJSON(w, map[string]any{"dataAppID": target})
 
 	default:
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)

@@ -751,6 +751,9 @@ func TestDryRunReadAllowAdmitsOnlyThePlanningWrites(t *testing.T) {
 		want         bool
 	}{
 		{"POST", "workflow/validate", true},
+		{"POST", "dataapp/compile", true},
+		{"POST", "dataapp", false},
+		{"POST", "dataapp/app-1/validate", false},
 		{"POST", "database/mdb-1/migrations", false},
 		{"PUT", "database/mdb-1/migrations", false},
 		{"POST", "database/mdb-1/migrations/x", false},

@@ -168,12 +168,7 @@ func noteWorkflowFolderRoles(ctx context.Context, plan *plannedFolder) {
 		unknown(syncReasonUnreadable, err.Error())
 		return
 	}
-	var params []api.WorkflowParameter
-	if f.Manifest.ManagesParameters() {
-		params = f.wireParameters()
-	}
-	in := workflowGateInput(f, files, params, nil, u.ID)
-	result, err := f.client().ValidateWorkflowFiles(ctx, in)
+	_, result, err := validateForGate(ctx, f, files, u.ID)
 	switch {
 	case err != nil:
 		unknown(syncReasonLookupFailed, fmt.Sprintf("could not ask which Folder roles publishing this workflow gives (POST /workflow/validate): %v — nothing was written", err))

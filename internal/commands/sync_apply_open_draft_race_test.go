@@ -74,9 +74,10 @@ func openBuiltDraft(t *testing.T) (*fakePipelineInstance, string) {
 	return f, dir
 }
 
-// Against a server that answers a sync before it claims the build, the publish
-// meets the draft still building. The folder line, which is all a change
-// list's page and `propose wait` print, names the file and that refusal.
+// Against a server that answers a sync before it claims the build, the
+// publish in the table's turn meets the draft still building. The folder line,
+// which is all a change list's page and `propose wait` print, names the file
+// and that refusal.
 func TestSyncApplyNamesTheDraftStillBuilding(t *testing.T) {
 	f, dir := openBuiltDraft(t)
 	asyncSync(f)
@@ -86,8 +87,8 @@ func TestSyncApplyNamesTheDraftStillBuilding(t *testing.T) {
 		t.Fatalf("apply published over a draft still building:\n%s", describeApply(report))
 	}
 	line := folderLine(t, report, "out")
-	if !strings.HasPrefix(line.Detail, "1 of 1 draft(s) were not published: orders.sql: draft ") || !strings.Contains(line.Detail, "is still building") {
-		t.Fatalf("folder line = %q, want the publish's count, then orders.sql and its refusal", line.Detail)
+	if !strings.HasPrefix(line.Detail, "1 of 1 file(s) did not land: orders.sql: built, and not published: draft ") || !strings.Contains(line.Detail, "is still building") {
+		t.Fatalf("folder line = %q, want the count, then orders.sql and its publish's refusal", line.Detail)
 	}
 }
 

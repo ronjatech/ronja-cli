@@ -43,41 +43,55 @@ func comparePipelineUnits(ctx context.Context, plan *plannedFolder) {
 	// folder, which a dry run never saves.
 	inst := pipelineBaseline(f)
 	store := f.live(inst)
-	// The files a push visits: the rest it skips without a request, so they
-	// are unchanged on the push's own terms (see runPipelinePush).
-	changed := map[string]bool{}
-	for _, path := range pipelineChangedTargets(f, local, inst.Hashes()) {
-		changed[path] = true
-	}
+	compareTableUnits(ctx, f, line, local, codec)
 	metrics := map[string]pipelineMetricFile{}
 	if files, err := readMetricFiles(f.Root); err == nil {
 		for _, file := range resolveMetricFiles(f, codec, store, files) {
 			metrics[file.Path] = file
 		}
 	}
+	for i := range line.Units {
+		u := &line.Units[i]
+		if file, ok := metrics[u.Path]; ok && u.Action == string(applyActionUpdate) {
+			prior := u.Detail
+			compareMetricUnit(ctx, client, store, u, file)
+			keepPriorDetail(u, prior)
+		}
+	}
+	line.Units = append(line.Units, docsUnits(ctx, client, f, store)...)
+	line.Units = append(line.Units, checksUnits(ctx, client, f, store, local)...)
+}
+
+// compareTableUnits makes the comparison for each .sql unit of line its push
+// would update.
+func compareTableUnits(ctx context.Context, f *folder, line *syncApplyFolderReport, local map[string]string, codec pipelineCodec) {
+	client := f.client()
+	inst := pipelineBaseline(f)
+	store := f.live(inst)
+	// The files a push visits: the rest it skips without a request, so they
+	// are unchanged on the push's own terms (see runPipelinePush).
+	changed := map[string]bool{}
+	for _, path := range pipelineChangedTargets(f, local, inst.Hashes()) {
+		changed[path] = true
+	}
 	// The copy `ronja propose` plans as has no .ronja/: its push visits every
 	// file, and records no draft.
 	copied := deployedAsCopy(ctx)
 	for i := range line.Units {
 		u := &line.Units[i]
-		if u.Action != string(applyActionUpdate) {
+		content, ok := local[u.Path]
+		if !ok || u.Action != string(applyActionUpdate) {
 			continue
 		}
 		prior := u.Detail
-		if content, ok := local[u.Path]; ok {
-			recorded := inst.Tables[u.Path].DraftID
-			visited := copied || changed[u.Path] || recorded != ""
-			if copied {
-				recorded = ""
-			}
-			compareTableUnit(ctx, client, codec, store, u, content, visited, recorded)
-		} else if file, ok := metrics[u.Path]; ok {
-			compareMetricUnit(ctx, client, store, u, file)
+		recorded := inst.Tables[u.Path].DraftID
+		visited := copied || changed[u.Path] || recorded != ""
+		if copied {
+			recorded = ""
 		}
+		compareTableUnit(ctx, client, codec, store, u, content, visited, recorded)
 		keepPriorDetail(u, prior)
 	}
-	line.Units = append(line.Units, docsUnits(ctx, client, f, store)...)
-	line.Units = append(line.Units, checksUnits(ctx, client, f, store, local)...)
 }
 
 // compareTableUnit answers one .sql file. visited is whether the push would
@@ -92,12 +106,14 @@ func compareTableUnit(ctx context.Context, client *api.Client, codec pipelineCod
 	}
 	draft, err := client.GetTableDraft(ctx, u.ID)
 	if err != nil {
-		u.Detail = fmt.Sprintf("not compared: your draft of %s could not be read (%v)", u.ID, err)
+		u.notCompared = fmt.Sprintf("your draft of %s could not be read (%v)", u.ID, err)
+		u.Detail = "not compared: " + u.notCompared
 		return
 	}
 	live, err := client.GetTable(ctx, u.ID)
 	if err != nil {
-		u.Detail = fmt.Sprintf("not compared: %s could not be read (%v)", u.ID, err)
+		u.notCompared = fmt.Sprintf("%s could not be read (%v)", u.ID, err)
+		u.Detail = "not compared: " + u.notCompared
 		return
 	}
 	if draft != nil {

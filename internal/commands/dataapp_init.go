@@ -32,7 +32,9 @@ func newDataAppInitCmd() *cobra.Command {
 
 Writes ronja.json (the manifest) and .ronja/ (the local sync baseline, already
 git-ignored). Nothing is created on the server — the app itself comes into
-existence on your first push.
+existence on your first push. A new app cannot be published without icon.svg
+at its root, and init writes none: draw or add one before publishing (the icon
+rules are in the data-apps-icon skill).
 
 Point --from at a component you already have and it is copied in as the
 entrypoint:
@@ -316,6 +318,7 @@ func printAppInitReport(root, url, target, title, entrypoint, featureID, fromPat
 	fmt.Fprintf(out, "  %s. See `ronja app init --help`.\n", strings.Join(api.DeclarableCapabilities, ", "))
 	fmt.Fprintf(out, "  Your first push creates the app as an unpublished draft only you can see;\n")
 	fmt.Fprintf(out, "  publishing promotes it in place, so its link never changes.\n")
+	fmt.Fprintf(out, "  It cannot be published without %s at its root: draw or add one first.\n", appIconPath)
 	fmt.Fprintf(out, "\n  Next: `ronja app status` to see where you stand.\n")
 }
 

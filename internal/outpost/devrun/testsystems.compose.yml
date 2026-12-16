@@ -1,0 +1,29 @@
+# The systems a local bound run reaches through the debug outpost; started by
+# scripts/outpost-local.sh setup (cli/README.md, "Running every program
+# locally"). Each is published on every address of this machine, and the run
+# reaches it at the machine's own address, the one the outpost's --allow
+# names. A Docker bridge address would overlap the job's own network. The
+# passwords come from the machine's file setup makes. The FTP image has no
+# version tag, so it is pinned by digest.
+name: ronja-outpost-test
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${OUTPOST_SQLSERVER_PASSWORD:?run scripts/outpost-local.sh setup}
+    ports: ["1433:1433"]
+  ftp:
+    image: delfer/alpine-ftp-server@sha256:b27013e7436cea343826ba7edb77aa3a8b2d22df14e366b82d10a3b0b5ecc880
+    environment:
+      USERS: "ronja|${OUTPOST_FTP_PASSWORD:?run scripts/outpost-local.sh setup}"
+      # Passive mode answers with this address and these ports.
+      ADDRESS: ${OUTPOST_HOST_ADDRESS:?the machine's own address}
+      MIN_PORT: "21100"
+      MAX_PORT: "21103"
+    ports: ["21:21", "21100-21103:21100-21103"]
+  echo:
+    image: alpine/socat:1.8.1.3
+    command: ["UDP4-RECVFROM:9999,fork", "EXEC:cat"]
+    ports: ["9999:9999/udp"]

@@ -736,18 +736,23 @@ func judgeWorkflowTarget(auth writeAuthority, t api.ValidateWriteTarget) (gateOu
 		Why: "a kind of write this ronja does not know how to place, so it cannot vouch for it — upgrade the CLI"}, true
 }
 
-// workflowGateInput is the validate request a push of the LOCAL folder makes:
-// every file, resolved through the stack's codec, the folder's declared
-// parameters and runtime. live is the row the push would write (nil for a
-// create); workflowID is the workflow the files are for, "" for a create.
-func workflowGateInput(f *folder, local map[string]string, params []api.WorkflowParameter, live *api.Workflow, workflowID string) api.ValidateInput {
+// workflowGateInput is the validate request a push of the LOCAL folder makes,
+// and so the one the write gate and a dry run send: every file, resolved
+// through the stack's codec, the folder's declared parameters and pip
+// packages, and runtime (validateRuntime). workflowID is the workflow the
+// files are for, "" for a create.
+func workflowGateInput(f *folder, featureID string, local map[string]string, params []api.WorkflowParameter, runtime int, workflowID string) api.ValidateInput {
+	if params == nil && f.Manifest.ManagesParameters() {
+		params = []api.WorkflowParameter{}
+	}
 	return api.ValidateInput{
-		FeatureID:      f.Binding.FeatureID,
+		FeatureID:      featureID,
 		WorkflowID:     workflowID,
 		Entrypoint:     f.Manifest.Entrypoint,
 		Parameters:     params,
+		PipPackages:    f.Manifest.DeclaredPipPackages(),
 		Files:          validateFilesOf(f.Codec, local),
-		RuntimeVersion: f.Manifest.RuntimeForValidate(live),
+		RuntimeVersion: runtime,
 		Language:       languageOnTheWire(f.Manifest),
 	}
 }
@@ -816,6 +821,11 @@ func workflowMovedOut(ctx context.Context, f *folder, err error, in api.Validate
 	row, gerr := f.client().GetWorkflow(ctx, in.WorkflowID)
 	if gerr != nil || row.FeatureID == in.FeatureID {
 		return nil
+	}
+	if f.Stack == "" {
+		return &managedRefusal{Reason: syncReasonMovedOut, Detail: fmt.Sprintf(
+			"workflow %s, which %s records, now lives in feature %s, not the feature %s its featureID names, so its Folders cannot be checked as a push would save. Move the workflow back into feature %s, or set featureID in %s to %s. Nothing was written",
+			in.WorkflowID, f.bindingFiles(), row.FeatureID, in.FeatureID, in.FeatureID, wfdir.ManifestName, row.FeatureID)}
 	}
 	return &managedRefusal{Reason: syncReasonMovedOut, Detail: fmt.Sprintf(
 		"workflow %s, which %s records for stack %q, now lives in feature %s, not the stack's feature %s, so its Folders cannot be checked as a deploy into this stack would save. Move the workflow back into feature %s, or point the stack at feature %s in %s. Nothing was written",
@@ -1124,10 +1134,11 @@ func planWriteGate(ctx context.Context, f *folder, files map[string]string, deci
 		}
 		var in api.ValidateInput
 		var result *api.ValidateResult
-		// Only this gate names the workflow: a deploy refuses a folder its
-		// publish would refuse (refuseRefusedFolders), and the stored addresses
-		// say which those are. The gates of a pull, a run, a test and a publish
-		// refuse none, so they name no workflow and judge a literal by its name.
+		// This gate and the push name the workflow: a deploy refuses a folder
+		// its publish would refuse (refuseRefusedFolders), and the stored
+		// addresses say which those are. The gates of a pull, a run, a test and
+		// a publish refuse none, so they name no workflow and judge a literal by
+		// its name.
 		// The one case that makes laxer: `wf publish` of a "Feature:/x" literal
 		// after that feature was renamed finds no feature, and its gate admits
 		// it unbound; the server's publish still resolves it through the stored
@@ -1143,6 +1154,7 @@ func planWriteGate(ctx context.Context, f *folder, files map[string]string, deci
 		if err == nil {
 			err = refuseRefusedFolders(result.WriteTargets)
 			f.namedFolders = namedFoldersOf(result.WriteTargets)
+			f.validation = result
 		}
 	case wfdir.KindDataApp:
 		if (creates || every) && f.Manifest.ManagesAccess() {
@@ -1183,15 +1195,41 @@ func createsRow(decisions []applyDecision) bool {
 }
 
 // validateForGate is validate of a workflow folder's files as its push would
-// send them, for workflowID ("" for a create).
+// send them, for workflowID ("" for a create). A folder that names no runtime
+// reads the row's, as the push's own read of it does.
 func validateForGate(ctx context.Context, f *folder, files map[string]string, workflowID string) (api.ValidateInput, *api.ValidateResult, error) {
+	client := f.client()
+	in := api.ValidateInput{WorkflowID: workflowID}
+	var live *api.Workflow
+	if workflowID != "" && f.Manifest.Runtime == 0 {
+		var err error
+		if live, err = client.GetWorkflow(ctx, workflowID); api.StatusOf(err) == http.StatusNotFound {
+			return in, nil, &managedRefusal{Reason: syncReasonLost, Detail: workflowGone(f).Error()}
+		} else if err != nil {
+			return in, nil, err
+		}
+	}
+	runtime, err := validateRuntime(ctx, client, f, live)
+	if err != nil {
+		return in, nil, err
+	}
 	var params []api.WorkflowParameter
 	if f.Manifest.ManagesParameters() {
 		params = f.wireParameters()
 	}
-	in := workflowGateInput(f, files, params, nil, workflowID)
-	result, err := f.client().ValidateWorkflowFiles(ctx, in)
+	in = workflowGateInput(f, f.Binding.FeatureID, files, params, runtime, workflowID)
+	result, err := client.ValidateWorkflowFiles(ctx, in)
 	return in, result, err
+}
+
+// validateRuntime is the runtime a push checks its candidate against: the
+// folder's own when it names one, the instance's default on a create (what
+// the push then creates it on), else the live row's.
+func validateRuntime(ctx context.Context, client *api.Client, f *folder, live *api.Workflow) (int, error) {
+	if f.Manifest.Runtime != 0 || live == nil {
+		return createRuntimeFor(ctx, client, f)
+	}
+	return live.RuntimeVersion, nil
 }
 
 // automationGateFiles are an automation folder's files parsed and resolved as

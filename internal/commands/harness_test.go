@@ -367,6 +367,9 @@ type fakeInstance struct {
 	// validate is what POST /workflow/validate answers with. Nil means clean,
 	// which is what most tests want: the validate gate is not the subject.
 	validate *api.ValidateResult
+	// validateFor, when set, answers instead of validate, by the request: the
+	// server reports some findings only for a request that names the workflow.
+	validateFor func(in api.ValidateInput) *api.ValidateResult
 	// validated records every validate request body, so a test can assert what
 	// the CLI told the server about the candidate — the parameters especially,
 	// which the folder does not hold and has to fetch.
@@ -1193,6 +1196,9 @@ func (f *fakeInstance) serveWrites(w http.ResponseWriter, r *http.Request) bool 
 			return true
 		}
 		result := f.validate
+		if f.validateFor != nil {
+			result = f.validateFor(in)
+		}
 		if result == nil {
 			result = &api.ValidateResult{Findings: []api.ValidateFinding{}}
 		}
@@ -1879,9 +1885,11 @@ func runCLI(t *testing.T, workdir string, args ...string) (string, error) {
 	// The SAME context Execute builds, signal handler included: it is what makes
 	// every command's cancellation branch reachable, so a test running the tree
 	// without it would exercise a different program from the one that ships.
-	ctx, stop := signalContext()
+	ctx, stop, err := signalContext()
 	defer stop()
-	err := root.ExecuteContext(ctx)
+	if err == nil {
+		err = root.ExecuteContext(ctx)
+	}
 
 	return restore(stdout), err
 }

@@ -95,6 +95,9 @@ one file to thirty folders is thirty rows), in which organization AND in which
 features, since a commit can redirect a create by editing one ronja.json. A
 create beside a live workflow, data app, module or automation of the same kind
 and name in the target feature is refused name_taken, naming the row to adopt.
+A data-app folder with no icon.svg at its root is refused missing_icon when the
+run would create an app from it (a new app is published only with one) or
+remove the icon of an app that has one.
 
 SPACES. A stack that declares a "spaceID" (one outside the organization's
 default Space) deploys only into that Space: its
@@ -221,8 +224,8 @@ type syncApplyReport struct {
 	// script.
 	Verdict string `json:"verdict"`
 	// Warnings are about the RUN, not one folder's verdict: true, loud, and not
-	// a refusal — today only shared_module (sharedModuleWarnings). Absent when
-	// there are none.
+	// a refusal — shared_module (sharedModuleWarnings), and readers_not_released
+	// and older_server (tableDeploy.release). Absent when there are none.
 	Warnings []syncApplyWarning      `json:"warnings,omitempty"`
 	Folders  []syncApplyFolderReport `json:"folders"`
 	Summary  syncApplySummary        `json:"summary"`
@@ -283,6 +286,9 @@ type syncApplyFolderReport struct {
 	// over is the folder's baseline digest as this run's guard read it, which
 	// `ronja propose` records as Proposal.Over.
 	over string
+	// tables are the folder's tables a deploy publishes, in order, as a dry
+	// run plans them (runTables.planRebuildOnly).
+	tables []tableStep
 }
 
 // syncApplyWarning is one run-level warning: a stable reason (machine
@@ -333,6 +339,8 @@ type syncApplyUnitReport struct {
 	// FolderRoles are the Folder roles the unit's Folder list gives beside
 	// live (sync_apply_folder_roles.go). In a dry run only.
 	FolderRoles []syncFolderRole `json:"folderRoles,omitempty"`
+	// notCompared is why a table unit's comparison with live failed.
+	notCompared string
 }
 
 // Unit outcomes of a real apply.
@@ -552,6 +560,11 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 	// deferred.
 	overlay := newAddressOverlay()
 	runCtx := withAddressOverlay(ctx, overlay)
+	var tables *tableDeploy
+	if !flagSyncDryRun {
+		tables = newTableDeploy()
+		runCtx = withTableDeploy(runCtx, tables)
+	}
 	// A Space's refusal stops only the folders on that Space: the folder whose
 	// step met it reports it, and each later one is not attempted, since every
 	// request it would send is refused locally.
@@ -602,9 +615,9 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 			if plan.created > 0 && plan.line.Verdict == "" {
 				// Pass one made its row; its code was never written.
 				plan.line.Verdict, plan.line.Reason = verdictUnknown, syncReasonInterrupted
-				plan.line.Detail = "its row was created before any code was written, and the run was interrupted before its code was — the next apply finishes it"
+				plan.line.Detail = "its row was created before any code was written, and " + stopReason(ctx) + " before its code was — the next apply finishes it"
 			}
-			markApplyInterrupted(planned[i : i+1])
+			markApplyInterrupted(ctx, planned[i:i+1])
 			return
 		}
 		report.Sequence = append(report.Sequence, plan.line.Path)
@@ -642,12 +655,27 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 	if !interrupted {
 		named = planNamedFolders(ctx, planned)
 	}
+	for i := range planned {
+		planned[i].newFolders = appFolderPending(planned[i].f, named)
+	}
 	for _, i := range modules {
 		run(i)
 	}
+	// Rebuild only is planned across the pipeline folders: the apply's before
+	// the first publish, the dry run's once every folder is compared.
+	pipelineRun := pipelineTables(planned, pipelines)
+	tables.planRun(runCtx, pipelineRun)
 	for _, i := range pipelines {
 		run(i)
+		tables.afterTurn(&planned[i])
 	}
+	if flagSyncDryRun {
+		pipelineRun.describeRebuildOnly()
+	}
+	// Released here, an interrupt or the deadline included, since no later
+	// kind holds readers. A walk across kinds must keep it after the run's
+	// last table.
+	released := tables.release(ctx)
 	// PASS ONE: every workflow another workflow names by address that does not
 	// exist yet, created and claimed before any workflow's code is written.
 	if !flagSyncDryRun {
@@ -680,6 +708,7 @@ func syncApplyTree(ctx context.Context, dir string, resolved *config.Resolved) (
 	addNamedFolderUnits(planned, named)
 	// After the run, so each warning can say whether its module changes in it.
 	report.Warnings = sharedModuleWarnings(planned)
+	report.Warnings = append(report.Warnings, released...)
 	for i := range planned {
 		report.Folders = append(report.Folders, planned[i].line)
 		verdicts = append(verdicts, planned[i].line.Verdict)
@@ -777,9 +806,15 @@ type plannedFolder struct {
 	// settled reports the folder's managed state was settled already — by
 	// pass one, before its create.
 	settled bool
+	// liveHolds: a dry run found the live row already holds the folder, so the
+	// deploy writes nothing for it (deployWrites).
+	liveHolds bool
 	// automations is the stack feature's automations, listed once for a dry
 	// run's automation folder (automationRows).
 	automations *automationListing
+	// newFolders are the Folders this run creates that a data-app folder's
+	// Folder list names, which its dry-run compile reads as pending.
+	newFolders []api.PendingName
 }
 
 // automationListing is one listing of a feature's automations by id, or why
@@ -805,7 +840,7 @@ func (plan *plannedFolder) automationRows(ctx context.Context) (map[string]*api.
 // A folder already answered LOCALLY keeps its answer: a refusal decided before
 // any request is true whether or not the run reached it, and overwriting it with
 // `interrupted` would lose the one thing that folder is certain about.
-func markApplyInterrupted(rest []plannedFolder) {
+func markApplyInterrupted(ctx context.Context, rest []plannedFolder) {
 	for i := range rest {
 		if rest[i].line.Verdict != "" {
 			continue
@@ -815,11 +850,20 @@ func markApplyInterrupted(rest []plannedFolder) {
 		// already sent is still running on the server" — is true of the folder the
 		// Ctrl-C landed in and false of every folder after it, which is exactly
 		// the set this marks. Reusing the constant here said both things at once.
-		rest[i].line.Detail = "not attempted — the run was interrupted before this folder was reached"
+		rest[i].line.Detail = "not attempted — " + stopReason(ctx) + " before this folder was reached"
 		if !flagSyncDryRun {
 			markUnitsNotAttempted(&rest[i].line)
 		}
 	}
+}
+
+// stopReason is why a run whose context ended stopped: the deadline only a
+// change list's deploy sets (signalContext), or an interrupt.
+func stopReason(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "the deploy's deadline was reached"
+	}
+	return "the run was interrupted"
 }
 
 // planOneFolder answers everything about one folder that needs no request:
@@ -1027,6 +1071,11 @@ func planOneFolder(ctx context.Context, folder discoveredFolder,
 	if reason, detail := decideApplyPushPreflight(f, files); reason != "" {
 		return refuse(reason, "%s", detail)
 	}
+	if refusal, err := refuseIconlessApp(ctx, f, files); err != nil {
+		return unknown(syncReasonLookupFailed, "%s", err.Error())
+	} else if refusal != nil {
+		return refuse(syncReasonMissingIcon, "%s", refusal.Error())
+	}
 	if reason, detail := syncApplyGate(f, plan.decisions, flagSyncAllowCreate); reason != "" {
 		return refuse(reason, "%s", detail)
 	}
@@ -1081,7 +1130,9 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 		line.Claims = len(plan.f.managedBackfill())
 		line.Detail = describeAttempt(plan.f.Kind, plan.decisions)
 		describeAgainstLive(ctx, plan)
+		judgePlannedValidation(plan)
 		noteAppPreview(plan)
+		compilePlannedApp(ctx, plan)
 		noteFolderRoles(ctx, plan)
 		// What the plan-time gate admitted outside the stack's feature is
 		// said in a preview too: it is what the apply will do.
@@ -1097,6 +1148,9 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 		return
 	}
 	out := &applyFolderOut{}
+	if plan.f.Kind.Name == wfdir.KindPipeline {
+		out.tables = tableDeployFrom(ctx).inFolder(plan)
+	}
 	detail, created, reviewed, notes, err := applyFolder(ctx, plan.f, out)
 	adopted := out.adopted
 	// Counted whatever the verdict: a push that made two rows and then failed on
@@ -1147,7 +1201,11 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 		// describes the abort rather than the folder. Whether the write landed is
 		// genuinely unknown, and the folders after this one already say
 		// `interrupted` — see markApplyInterrupted.
-		unknown(syncReasonInterrupted, "%s", err.Error())
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			unknown(syncReasonInterrupted, "%s while this folder was being written — anything already sent is still running on the server, and the next apply picks it up", stopReason(ctx))
+		} else {
+			unknown(syncReasonInterrupted, "%s", err.Error())
+		}
 	case err != nil && isManagedRefusal(plan.f, err):
 		// A create the server's state refused (a tombstone or an unreadable
 		// row holding the address): its own outcome, with its remedy.
@@ -1213,6 +1271,13 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 	}
 	settleUnitOutcomes(line, plan.f.Kind, out.outcomes, err)
 	nameCreatedRows(line, out.ids)
+	if out.tables != nil {
+		for i := range line.Units {
+			if reads := out.tables.rebuildOnly[line.Units[i].Path]; reads != nil {
+				line.Units[i].Action, line.Units[i].Detail = string(applyActionUpdate), rebuildOnlyDetail(reads)
+			}
+		}
+	}
 	// The change is live; its anchor not being on the server is this folder's
 	// one remaining problem, and the next apply's drift guard would read a
 	// stale baseline without it — so a deploy that was otherwise clean says so.
@@ -1479,13 +1544,15 @@ func describeAgainstLive(ctx context.Context, plan *plannedFolder) {
 	if !f.adoptedHere() || len(plan.pending) > 0 || len(line.Units) != 1 {
 		return
 	}
-	// An app a change list created is an adopt in the folder it was proposed
-	// from, whose lock the deploy never wrote: only its file limit is asked.
-	adopting := line.Units[0].Action == string(applyActionAdopt) && f.Kind.Name == wfdir.KindDataApp
+	// A row a change list created is an adopt in the folder it was proposed
+	// from, whose lock the deploy never wrote: only whether live holds it (the
+	// deploy's checks skip it then) and an app's file limit are asked.
+	adopting := line.Units[0].Action == string(applyActionAdopt) && f.Kind.Name != wfdir.KindModule
 	if !adopting && line.Units[0].Action != string(applyActionUpdate) {
 		return
 	}
 	c, err := compareWithLive(ctx, f, true)
+	plan.liveHolds = err == nil && c.held
 	if adopting && !errors.As(c.refusal, new(appFilesRefusal)) {
 		return
 	}
@@ -1613,13 +1680,19 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		// what keeps a FRESH checkout — every CI run, with no local baseline to
 		// say which files changed — from re-staging and re-publishing every
 		// table in the folder on every run.
-		push, pushErr := runPipelinePush(ctx, f, nil, pipelinePushOptions{NoCreate: !flagSyncAllowCreate, LiveFirst: true})
+		//
+		// Under a run (out.tables), each table is published in its turn
+		// (sync_apply_tables.go), so a table that did not go live holds back
+		// only the tables that read it.
+		tables := out.tables
+		push, pushErr := runPipelinePush(ctx, f, nil, pipelinePushOptions{NoCreate: !flagSyncAllowCreate, LiveFirst: true, inOrder: tables})
 		// COUNTED EVEN ON THE ERROR PATH. A push that made two tables and then
 		// failed on the third made two tables, and a report that said none would
 		// send the reader looking for rows that are already there.
 		created = countPipelineCreates(push)
 		out.adopted = adoptedPipelineMetrics(push)
 		out.pipelinePushed(push)
+		out.pipelinePublished(tables.withPublished(nil))
 		// ⚠️ THE HEALTH-CHECK LEG DOES NOT HOLD THE SQL HOSTAGE. A push whose ONLY
 		// problems are its checks (typed by runPipelinePush from its own tally)
 		// still publishes: checks are ungoverned and advisory — "a failing check
@@ -1642,10 +1715,15 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		case errors.As(pushErr, &pushTags):
 			pushChecks = pushTags.checks
 		case errors.As(pushErr, &pushChecks):
-		case errors.As(pushErr, new(draftOpenRefusal)):
-			return "", created, false, notes, draftOpenRefusal{summaryOf(push, pushErr)}
-		default:
+		case push == nil || tables == nil:
+			// runPipelinePush answers no result for every refusal made before
+			// its per-file loop: nothing of the folder was written, so nothing
+			// staged is published either.
 			return "", created, false, notes, summaryOf(push, pushErr)
+		default:
+			// What went live stays live, and the publish commits only what
+			// waits on nothing that failed.
+			return "", created, false, notes, tables.publishRest(ctx, f, push, pushErr, out)
 		}
 		// Nothing to push AND nothing staged. With a draft recorded the publish
 		// still has work — an earlier run's, whose commit never landed — and
@@ -1675,8 +1753,9 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 			}
 			return detail, created, false, notes, nil
 		}
-		published, pubErr := runPipelinePublish(ctx, f, nil, true, false, true)
+		published, pubErr := runPipelinePublish(ctx, f, nil, true, false, true, tables.commit)
 		out.pipelinePublished(published)
+		published = tables.withPublished(published)
 		// The same split on the publish leg: every commit landed and only the
 		// checks applied after them did not.
 		var pubChecks *checksNotAppliedError
@@ -2175,9 +2254,10 @@ func printApplyOrder(out io.Writer, heading string, folders []syncApplyFolderRep
 	for _, f := range listed {
 		if f.Kind != "" {
 			fmt.Fprintf(out, "    %s (%s)\n", f.Path, f.Kind)
-			continue
+		} else {
+			fmt.Fprintf(out, "    %s\n", f.Path)
 		}
-		fmt.Fprintf(out, "    %s\n", f.Path)
+		printTableSteps(out, f.tables)
 	}
 }
 

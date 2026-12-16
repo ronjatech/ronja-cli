@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -297,7 +298,7 @@ func TestSyncApplyDoesNotCountAReviewRequestAsADeploy(t *testing.T) {
 func TestSyncApplyDoesNotCallAProposedDataAppDeployed(t *testing.T) {
 	f := newFakeAppInstance(t)
 	f.AddApp(&api.DataApp{ID: "data_app-new-1", Lifecycle: api.LifecycleDraft},
-		api.DataAppFile{Path: "App.tsx", Content: "const x = 1;\n"})
+		api.DataAppFile{Path: "App.tsx", Content: "const x = 1;\n"}, api.DataAppFile{Path: appIconPath, Content: testAppIcon})
 	f.featureScope["feat-1"] = "organization"
 	f.privilegeLevel = 50 // an ordinary user, which is what a CI credential is
 	f.commitProposes = true
@@ -316,7 +317,7 @@ func TestSyncApplyDoesNotCallAProposedDataAppDeployed(t *testing.T) {
 	}
 	// EDITED against the row, so the push has something to send and a draft to
 	// publish — otherwise the publish never runs and the scan is never reached.
-	writeAppFolder(t, root, manifest, map[string]string{"App.tsx": "const x = 2;\n"})
+	writeAppFolder(t, root, manifest, map[string]string{"App.tsx": "const x = 2;\n", appIconPath: testAppIcon})
 	lock := &wfdir.Lock{}
 	lock.SetBinding("prod", wfdir.Binding{DataAppID: "data_app-new-1", FeatureID: "feat-1"})
 	if err := wfdir.SaveLock(root, lock); err != nil {
@@ -327,7 +328,7 @@ func TestSyncApplyDoesNotCallAProposedDataAppDeployed(t *testing.T) {
 	// different (correct) reason and never reaches the publish.
 	state := &wfdir.State{}
 	stateSetKey(state, f.Key(), baselineFromApp(aliasCodec{}, f.apps["data_app-new-1"],
-		[]api.DataAppFile{{Path: "App.tsx", Content: "const x = 1;\n"}}))
+		[]api.DataAppFile{{Path: "App.tsx", Content: "const x = 1;\n"}, {Path: appIconPath, Content: testAppIcon}}))
 	if err := wfdir.SaveState(root, state); err != nil {
 		t.Fatal(err)
 	}
@@ -952,7 +953,9 @@ func TestMarkApplyInterruptedKeepsLocalAnswersAndReportsTheRest(t *testing.T) {
 		{line: syncApplyFolderReport{Path: "a", Verdict: verdictRefused, Reason: syncReasonWouldCreate, Detail: "would create"}},
 		{line: syncApplyFolderReport{Path: "b"}},
 	}
-	markApplyInterrupted(rest)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	markApplyInterrupted(ctx, rest)
 	// A folder already answered locally keeps its answer: the refusal is true
 	// whether or not the run got as far as it.
 	if rest[0].line.Verdict != verdictRefused || rest[0].line.Reason != syncReasonWouldCreate {
@@ -1192,7 +1195,7 @@ func TestSyncApplyOfAnUnchangedRepositoryMintsNoVersion(t *testing.T) {
 func TestSyncApplyPublishesAnUnpublishedDataAppWithNothingLeftToPush(t *testing.T) {
 	f := newFakeAppInstance(t)
 	f.AddApp(&api.DataApp{ID: "data_app-new-1", Lifecycle: api.LifecycleDraft},
-		api.DataAppFile{Path: "App.tsx", Content: "const x = 1;\n"})
+		api.DataAppFile{Path: "App.tsx", Content: "const x = 1;\n"}, api.DataAppFile{Path: appIconPath, Content: testAppIcon})
 	f.featureScope["feat-1"] = "private"
 	signInApp(t, f)
 
@@ -1209,7 +1212,7 @@ func TestSyncApplyPublishesAnUnpublishedDataAppWithNothingLeftToPush(t *testing.
 	}
 	// IDENTICAL to the row, which is what makes the push up to date — the state
 	// an earlier run's push leaves behind once its publish has failed.
-	writeAppFolder(t, root, manifest, map[string]string{"App.tsx": "const x = 1;\n"})
+	writeAppFolder(t, root, manifest, map[string]string{"App.tsx": "const x = 1;\n", appIconPath: testAppIcon})
 	lock := &wfdir.Lock{}
 	lock.SetBinding("prod", wfdir.Binding{DataAppID: "data_app-new-1", FeatureID: "feat-1"})
 	if err := wfdir.SaveLock(root, lock); err != nil {
@@ -1217,7 +1220,7 @@ func TestSyncApplyPublishesAnUnpublishedDataAppWithNothingLeftToPush(t *testing.
 	}
 	state := &wfdir.State{}
 	stateSetKey(state, f.Key(), baselineFromApp(aliasCodec{}, f.apps["data_app-new-1"],
-		[]api.DataAppFile{{Path: "App.tsx", Content: "const x = 1;\n"}}))
+		[]api.DataAppFile{{Path: "App.tsx", Content: "const x = 1;\n"}, {Path: appIconPath, Content: testAppIcon}}))
 	if err := wfdir.SaveState(root, state); err != nil {
 		t.Fatal(err)
 	}
@@ -1238,7 +1241,7 @@ func TestSyncApplyPublishesAnUnpublishedDataAppWithNothingLeftToPush(t *testing.
 func lintNotesTree(t *testing.T, f *fakeAppInstance) string {
 	t.Helper()
 	f.AddApp(&api.DataApp{ID: "data_app-new-1", Lifecycle: api.LifecycleDraft},
-		api.DataAppFile{Path: "App.tsx", Content: "const x = 1;\n"})
+		api.DataAppFile{Path: "App.tsx", Content: "const x = 1;\n"}, api.DataAppFile{Path: appIconPath, Content: testAppIcon})
 	f.featureScope["feat-1"] = "private"
 	signInApp(t, f)
 
@@ -1253,7 +1256,7 @@ func lintNotesTree(t *testing.T, f *fakeAppInstance) string {
 			"prod": {URL: f.URL(), TenantID: testTenantID, FeatureID: "feat-1"},
 		},
 	}
-	writeAppFolder(t, root, manifest, map[string]string{"App.tsx": "const x = 2;\n"})
+	writeAppFolder(t, root, manifest, map[string]string{"App.tsx": "const x = 2;\n", appIconPath: testAppIcon})
 	lock := &wfdir.Lock{}
 	lock.SetBinding("prod", wfdir.Binding{DataAppID: "data_app-new-1", FeatureID: "feat-1"})
 	if err := wfdir.SaveLock(root, lock); err != nil {
@@ -1261,7 +1264,7 @@ func lintNotesTree(t *testing.T, f *fakeAppInstance) string {
 	}
 	state := &wfdir.State{}
 	stateSetKey(state, f.Key(), baselineFromApp(aliasCodec{}, f.apps["data_app-new-1"],
-		[]api.DataAppFile{{Path: "App.tsx", Content: "const x = 1;\n"}}))
+		[]api.DataAppFile{{Path: "App.tsx", Content: "const x = 1;\n"}, {Path: appIconPath, Content: testAppIcon}}))
 	if err := wfdir.SaveState(root, state); err != nil {
 		t.Fatal(err)
 	}

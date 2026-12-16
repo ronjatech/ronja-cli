@@ -148,8 +148,10 @@ func TestSyncApplyDoesNotPublishAfterAnInterruptedChecksPass(t *testing.T) {
 	if code := exitCodeOf(err); code != syncExitUnknown {
 		t.Fatalf("exit = %d (%v), want %d\n%s", code, err, syncExitUnknown, out)
 	}
-	if len(f.committed) != 0 {
-		t.Fatalf("an interrupted run published %v", f.committed)
+	// The table went live in its turn, before the checks pass; nothing is
+	// committed after the interrupt.
+	if len(f.committed) != 1 {
+		t.Fatalf("committed %v, want the table's draft alone, in its turn", f.committed)
 	}
 	if line := applyFolderLine(t, applyReportOf(t, out), "sales"); line.Reason != syncReasonInterrupted {
 		t.Fatalf("line = %+v", line)

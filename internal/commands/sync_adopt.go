@@ -270,7 +270,7 @@ func probeManagedState(ctx context.Context, resolved *config.Resolved, stack str
 	switch {
 	case err == nil:
 		return nil
-	case noManagedRoute(err):
+	case noRoute(err):
 		return credentialRefusal{fmt.Errorf("%s does not serve /api/v2/managed (an instance older than server-side state), so it cannot keep this folder's records — adopt it against an instance that does", resolved.URL)}
 	case api.WireCodeOf(err) == api.InsufficientScopeCode:
 		return credentialRefusal{fmt.Errorf("an adopted folder keeps its state on the server, and this token may not read it: adopting needs the structure:read and structure:write scopes, beside each kind's own. %w", err)}
@@ -598,7 +598,7 @@ func syncUnmanageFolder(ctx context.Context, folder discoveredFolder, resolved *
 	var folderAnchor *api.ManagedFolderAnchor
 	state, err := client.ReadManaged(ctx, stack.FeatureID, m.ID)
 	switch {
-	case err != nil && noManagedRoute(err):
+	case err != nil && noRoute(err):
 		// An instance that does not serve /managed holds no server state at
 		// all, so there is nothing to release and nothing the id could strand
 		// there — and this is the remedy the refusal on such an instance names.
@@ -741,7 +741,7 @@ func syncUnmanageFolder(ctx context.Context, folder discoveredFolder, resolved *
 	// lock already. Asked even when the read saw none, so an anchor a concurrent
 	// apply created since is not left behind; none is a 404, and fine.
 	if state != nil {
-		if _, err := client.ReleaseManagedFolder(ctx, stack.FeatureID, m.ID); err != nil && api.WireCodeOf(err) != api.ManagedCodeNoFolderAnchor && !noManagedRoute(err) {
+		if _, err := client.ReleaseManagedFolder(ctx, stack.FeatureID, m.ID); err != nil && api.WireCodeOf(err) != api.ManagedCodeNoFolderAnchor && !noRoute(err) {
 			refuse(syncReasonClaimRefused, "release this folder's anchor (its docs-sidecar baselines, already written into %s): %v", wfdir.LockName, err)
 			return
 		}
@@ -764,7 +764,7 @@ func syncUnmanageFolder(ctx context.Context, folder discoveredFolder, resolved *
 		}
 		rest, err := client.ReadManaged(ctx, other.FeatureID, m.ID)
 		switch {
-		case err != nil && noManagedRoute(err):
+		case err != nil && noRoute(err):
 			// No server state on this instance: nothing of that stack's to strand.
 		case err != nil:
 			unverified = append(unverified, name)

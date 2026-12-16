@@ -51,7 +51,10 @@ which then deploys it as them.
 
 The draft must compile. A data app that does not compile cannot be published —
 the live app would otherwise keep serving its previous bundle while claiming to
-be the new code — so publish checks first and shows you the diagnostics.
+be the new code — so publish checks first and shows you the diagnostics. A new
+app, and a draft of an app that has an icon, must also have an icon, icon.svg at
+its root (the rules are in the data-apps-icon skill); the server refuses one
+without.
 
 Push first: publish sends what is already on the server, and warns when the
 folder has local changes that are not in the draft.`,

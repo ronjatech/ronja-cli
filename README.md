@@ -731,9 +731,10 @@ ronja-outpost run          # the service's entry (run --worker is the supervised
   made with the ACL; one an install made keeps its config and key, and
   everything in it is given back to Administrators and the folder's ACL.
 - **Keys** are sealed to the machine id, read from the OS at every start and
-  never stored (`MachineGuid` on Windows, `/etc/machine-id` on Linux): DPAPI at
-  machine scope with the id as entropy on Windows, AES-GCM keyed by the id on
-  Linux. A key file copied to another machine does not open there.
+  never stored (`MachineGuid` on Windows, `/etc/machine-id` on Linux, and for
+  the debug outpost `IOPlatformUUID` on macOS): DPAPI at machine scope with
+  the id as entropy on Windows, AES-GCM keyed by the id elsewhere. A key file
+  copied to another machine does not open there.
 - **The worker** reports every 5 minutes (`POST /api/v2/outpost/report`, signed
   with the server's signing string; `internal/outpost/outpost_test.go` and
   `backend/resource/routpost/routpost_test.go` hold one golden) with jittered
@@ -886,6 +887,93 @@ service against `internal/outpost/stubserver`, kill and restart it, revoke it
 and uninstall it, update it in place to a release signed with a throwaway key,
 see a release that cannot report rolled back, update it as IT, and build and
 install the MSI silently.
+
+### Running every program locally
+
+A run bound to an outpost passes through four programs: the server, the
+relay, the outpost and the joiner inside the run's batch job. One machine runs
+all four, a Mac or Linux with Docker, each in a terminal of its own:
+
+```bash
+scripts/outpost-local.sh setup                   # once, then restart the server (terminal 1)
+scripts/outpost-local.sh relay                   # terminal 2: the relay, on 8300 + the dev slot
+scripts/outpost-local.sh outpost --code <code>   # terminal 3: the debug outpost
+```
+
+- **`setup`** writes into this worktree's `backend/envs/dev/.env.local`
+  (making it, readable only by you, in the main worktree, slot 0) the relay's
+  key and the pass key (each only when absent, so a running relay keeps its
+  key), `RONJA_OUTPOST_RELAYS=http://host.docker.internal:<8300 + slot>` (the
+  name the job in Docker dials the relay by) and
+  `RONJA_AWS_PYTHON_LOCAL_BATCH_IMAGE=ronja-batch-job:s<slot>`. It builds that
+  image from `cdk/py-invoke/handler_s3_batch`, the cloud's job image; starts
+  the network helper (`ronja-netjoin-helper`: the image's `netjoin helper`,
+  privileged and seeing the machine's processes, its socket on the volume
+  `ronja-netjoin`, which only job containers mount, read-only), replacing a
+  running one only when its `netjoin` changed; removes this slot's ended job
+  containers; and starts the test systems. Run it again after a change to the
+  image or `netjoin`, and after `scripts/dev-slot.sh` rewrites `.env.local`,
+  then restart the server and the relay: the keys are new. The image and the
+  relay's port are this slot's; the helper and the test systems are shared by
+  every checkout on the machine.
+- **The server**, restarted, runs a bound run as the cloud does, with Docker
+  standing in for AWS Batch (`backend/platform/python/localbatch.go`): it starts
+  the job image with `AWS_BATCH_JOB_ID` set, so the job drops to its own user
+  before the author's code, as on Batch. Without the image setting it refuses a
+  bound run, naming `setup`.
+- **The debug outpost** (`cli/internal/outpost/devrun`) is the outpost's
+  worker in the foreground, linked to this server, holding the local relay, and
+  allowed to reach the test systems at this machine's own address. It prints
+  each report and answer, each run admitted, each connection with its bytes,
+  each DNS answer and each tunnel handshake. It keeps its folder in
+  `~/.ronja-outpost-dev-<server port>` (the server's host when its URL has no
+  port); run it again without `--code` to run
+  that outpost again. Flags after `outpost` go to it, such as `--allow` for
+  another system. It is never released: the release builds only `cmd/ronja`
+  and `cmd/ronja-outpost`, and it never updates itself.
+
+As an Admin of the local organization, in the app (the frontend against
+this server): make the outpost on the **Outposts** page, start the debug
+outpost with its link code, and confirm the machine there. Making, linking
+again and confirming are a person's steps: the API refuses them to a token.
+Then bind a Python workflow: one whose code holds `{{ outpost('<id>') }}`,
+saved by an Admin, is a Python workflow bound to the outpost, and its runs
+join its network.
+
+The test systems (`cli/internal/outpost/devrun/testsystems.compose.yml`) are
+SQL Server 2022 on 1433 (user `sa`), FTP on 21 with passive ports
+21100-21103 (user `ronja`) and a UDP echo on 9999. Their passwords are the
+machine's, as the systems are: the first `setup` makes them, readable only by
+you, in `${XDG_CONFIG_HOME:-~/.config}/ronja/outpost-test-systems.env`
+(`OUTPOST_SQLSERVER_PASSWORD`, `OUTPOST_FTP_PASSWORD`) and never rewrites
+them; read them there. A machine set up before that file existed has its
+`sqlserver` and `ftp` containers recreated once by its next `setup`. A run reaches
+them at this machine's own address, which `setup` and `outpost` find and the
+outpost's `--allow` names. SQL Server 2022 cannot start on some newer Linux
+kernels (seen on 7.0: "Invalid mapping of address"); on Apple Silicon, its
+`platform: linux/amd64` needs Docker Desktop's "Use Rosetta for x86/amd64
+emulation" setting.
+
+**Logs.** The job's: `docker logs -f <container>` (`docker ps -a --filter
+label=ronja.batch.job`); an ended job's container stays until this slot's
+next `setup`. The helper's: `docker logs ronja-netjoin-helper`.
+
+**A machine whose own address is in Docker's ranges** (Docker Desktop's
+192.168.65.0/24, the bridges in 172.17.0.0/16 and up) cannot be the outpost's
+target: the join refuses the address as overlapping the job's own network,
+and says so. Use a machine on another network.
+
+**Starting over.** Remove the outpost in Ronja, delete
+`~/.ronja-outpost-dev-<port>`, and start the debug outpost with a new code.
+`scripts/outpost-local.sh down` stops the test systems and removes the helper
+and this slot's job containers; it keeps the keys and the volume
+`ronja-batch-scratch`, where every slot's jobs keep their S3 cache (at most
+5 GB), and says how to remove it.
+
+**With no person.** After `setup`, Touchstone's `outpost/end-to-end` runs the
+four programs itself and checks a bound run reaches a UDP echo through the
+outpost; CI runs it on a pull request that changes outpost code
+(`backend/testing/README.md`).
 
 ### The release signing keys
 
@@ -3530,7 +3618,20 @@ Four behaviours are deliberate and easy to undo by accident:
   at once and reports the failure against whichever file you happened to be
   writing, so a stale untouched file makes an unrelated `PUT` fail naming an id
   and no file. One extra round trip buys an error that names the right file.
-  `--no-validate` opts out.
+  `--no-validate` opts out. An error finding refuses before the first write,
+  and the refusal lists the errors once, up to three, then "and N more"
+  (`1 error — main.py: … — nothing was saved`): the sentence `sync apply`,
+  `sync apply --dry-run` and `ronja propose` give for that folder. The request
+  is the write gate's (`workflowGateInput`): it names the workflow the push
+  updates, sends the declared pip packages and the runtime the push uses (the
+  folder's pin, else the live row's, else on a create the instance default),
+  so a code change to a workflow on retired runtime 1 or 2 is refused here
+  (`retired_runtime_code_change`), not at the publish. `wf validate` and
+  `sync check` send the same request, so they report that finding too. A push
+  to a workflow that moved to another feature or was deleted says so, naming
+  both features (or, for a folder with no stack, the feature its
+  `ronja.json` names) or the stale binding, and never suggests
+  `--no-validate`, which would not help.
 - **Push refuses on drift.** The web builder edits the same per-user draft. A
   remote file that differs from the baseline stops the push with a per-file
   summary; so does a title or entrypoint someone renamed there, when the
@@ -4839,16 +4940,35 @@ never overwritten; that file already *is* the fork, and deleting it goes back to
 the built-in component.
 
 **`icon.svg` at the folder root is the app's icon**, shown on its card on the
-Apps page. `push` sends it like any other file (and `clone` brings it down);
-the CLI never parses or checks the icon itself. The server checks it against
+Apps page. **A new app is published only with one, and an app that has one
+keeps it**: the server refuses to publish, send for review or approve a new app
+without a usable icon, or a draft without one of an app that has one. An app
+made before icons were required is published without one. `push` sends it like
+any other file (and `clone` brings it down); the CLI checks only that it is
+there, never its contents. The server checks it against
 the icon grammar in the `data-apps-icon` skill
 (`/docs/api/skills/data-apps-icon.md`) and refuses a file that breaks it with a 400 naming the problems. That refusal
 **stops the push at that file**: the files written before it stay written, and
 the entrypoint, which goes last, is not reached. Fix the file and push again —
-unchanged files are skipped. An icon write compiles nothing, so its response
+unchanged files are skipped. An icon can be replaced, never removed, so a push
+from a folder without `icon.svg` to an app whose files hold one is refused
+before any write, naming the command that fetches the app's icon into the
+folder:
+
+```
+d=$(mktemp -d) && ronja app clone <id> "$d/app" && cp "$d/app/icon.svg" <folder>/ && rm -rf "$d"
+```
+
+It clones the app into a scratch directory, copies only its icon, byte for
+byte, into the folder, and removes the scratch directory, where `ronja app pull`
+would rewrite the whole folder from live. The clone brings your open draft's icon when you have a draft of the
+app: publish or discard the draft first to take the live one. The refusal adds
+the `--profile` or `--url` the run was given. `sync apply` and `ronja propose`
+refuse such a folder as `missing_icon`, as they refuse a folder with no icon
+that they would create. An icon write compiles nothing, so its response
 carries no `compileError` or `warnings` (a push whose only change is the icon
 prints no `Warnings:` block); the server marks it with a `status` field
-(`icon_saved` / `icon_deleted`). The CLI reads that status for one thing: a
+(`icon_saved`). The CLI reads that status for one thing: a
 write answered with one linted nothing, so it does not replace the warnings of
 the last write that did — an icon pushed after a changed component still
 reports that component's warnings (with a CLI built after app icons shipped;
@@ -5082,9 +5202,14 @@ outcome line:
 
 A private feature gets the other half of the answer: `Only you (and admins) can
 open "…" — its feature "…" is private. Share the feature to give it an audience.`
-For a draft
-awaiting an admin it speaks in the future tense (`Once approved, …`), because
-nothing went live.
+Sharing a feature only lets the access groups given it in, so a shared feature
+that no group holding everyone reaches gets one of two sentences instead:
+`Members of the access groups "Sales" and "Quality" can open "…" (its feature
+"…"), and so can admins and anyone given access directly.`, or, when no access
+group reaches it, `Only admins and anyone given access directly can open "…"
+(its feature "…") — no access group reaches it. Give an access group access to
+the feature to open it to more people.` For a draft awaiting an admin it speaks
+in the future tense (`Once approved, …`), because nothing went live.
 
 The sentence is **not composed here.** It comes from the server
 (`rdataapp.DescribeAudience`) on the commit and request-review responses, and is
@@ -5750,7 +5875,7 @@ with each file it counts and the first line of its reason, `; `-separated, at
 most three and then `and K more`, before any other problem and the `pull` hint:
 
 ```
-1 of 1 draft(s) were not published: orders_daily.sql: draft table-… is still building — wait for it to finish, or run `ronja pipeline push orders_daily.sql` to watch it
+1 of 1 file(s) did not land: orders_daily.sql: built, and not published: draft table-… is still building — wait for it to finish, or run `ronja pipeline push orders_daily.sql` to watch it
 ```
 
 **A conflict is machine-readable here too.** A file whose write was refused by
@@ -8030,6 +8155,7 @@ prints, so the preview and the run cannot disagree about what apply will attempt
 | `runs_outside_target` | an ADOPTED folder would run a workflow or saved agent outside its stack's feature that no `"run": true` dependency of that stack binds — see "The write gate" → run edges. Same timing as `writes_outside_target` |
 | `no_feature` | an ADOPTED folder whose selected stack names no `featureID`: it would deploy unclaimed and ungated. Add the feature, or mark the stack `"unmanaged": true` |
 | `cyclic_dependency` | a pipeline folder's files read each other in a loop (`topoOrder`), or two pipeline FOLDERS read each other's tables by address — neither has an order to build in |
+| `missing_icon` | a data-app folder has no `icon.svg` at its root, and the run would create a new app from it (a new app is published only with one) or write to a row (your open draft of the app, else live) that has an icon (an app that has one keeps it). A folder of a live app with no icon is not refused, nor is a bound folder live already holds. When the row the run would write to has an icon, the detail names the command that copies it into the folder through `ronja app clone`, which brings your open draft's icon when you have one (see `icon.svg` under `ronja app`); otherwise add one (the icon rules are in the `data-apps-icon` skill). Presence only: the server judges the icon's contents, at `ronja propose` and at the icon's write |
 | `module_marker`, `no_module_name` | a module folder whose file carries a marker, or whose manifest names no package; a module with no `__init__.py` is `missing_entrypoint` |
 | `name_taken` | under `--allow-create`, the target feature already holds a live workflow, app, module, automation or saved Agent of this unit's kind and name, so the create would twin it. The refusal names the row: record its id for the stack in `ronja.lock.json` (`"workflowID"`, `"dataAppID"`, `"moduleID"`, the automation file's `"automationID"`, or the Agent file's `"agents": {"<file>.json": {"agentID": …}}`) and apply again to adopt it, or rename one of the two |
 | `space_mismatch`, `bind_space_mismatch`, `address_space_mismatch` | a stack that declares a Space would deploy outside it — see "Two stacks of one organization: a Dev Space and Main" |
@@ -8079,6 +8205,54 @@ order so two runs diff line for line):
 A folder that names a row a LATER group creates (a workflow naming a new Agent)
 is refused `address_applies_later` while planning (`refuseLaterAddresses`), for
 every kind: nothing it would write can wait for a row made after it.
+
+**Tables go live in order** (`sync_apply_tables.go`). Inside a pipeline folder,
+`sync apply` takes the tables it changes in dependency order, and each goes live
+in its turn: its draft is written, built, and published at once, so the table
+after it builds on its new data. Each publish commits with `?cascade=defer`,
+which holds the tables that read it rather than rebuilding them over and over.
+The run releases every table it held once its pipeline folders are done (no
+later kind holds readers), an interrupt or the deadline included, in one
+`POST /feature/model/cascade` per instance, organization and Space, at most 100
+tables a call, so one refused call holds back the readers of every table it
+names; every call runs within one window: until the run's deadline, or 10 s
+from the release's start when that is later. A commit whose answer never came,
+which may hold its readers, is released in a call of its own after the others. A release refused
+because a table is still building waits for that build and is sent again, at
+most three times; one that never lands is a `readers_not_released` warning on
+the run, naming the table: Ronja releases its readers itself within about 15
+minutes. A commit the server refuses because the live table is building (its
+landing would release the hold) waits for that build and commits again, at most
+three times. A commit answered with no `cascade` field comes from a Ronja older
+than this deploy needs: nothing more is published in the run, the tables it
+would have reached are `not_attempted` naming it, and an `older_server` warning
+says so.
+
+A table that does not go live (its build failed, or its publish was refused)
+holds back only the tables that read it, directly or through others: each is
+`not_attempted` with the detail `waits on <address>, which failed`, and the rest
+of the folder goes on. What went live before it stays live, and its draft stays
+open for you to fix. A table the run leaves unchanged on a path between two it
+changes (A → M → B), in any folder of the run, read by address, is planned as
+`update` with the detail `rebuild only: reads <address>`, so `--dry-run`, `ronja
+propose` and the deploy's comparison treat it as a change the person approves;
+in its folder's turn it is drafted on its own SQL, built and published. A table
+read by raw id is outside this: nothing waits on it. Someone's open draft on a
+rebuild-only table is refused as an open draft. A table on such a path whose comparison
+with live failed before the run is never planned rebuild only: it keeps its
+`not compared: …` detail, and the tables after it are `not_attempted`,
+`waits on <address>, which could not be compared with live: <why>`, unless its
+own turn publishes it. A table the run was to create, update or rebuild that
+did not go live, its folder refused before it ran included, holds back the
+tables reading it in later folders the same way. The release order (`--dry-run`,
+propose) numbers the tables in the order they go live, across folders:
+`2  m.sql  rebuild only, after 1`. A change list's deploy job
+gives its `ronja` its deadline in `RONJA_CHANGE_LIST_DEADLINE` (RFC 3339, 30 s
+before its own); whenever the variable is set, every command stops by then, a
+folder it stops before says `the deploy's deadline was reached`, and a value
+that is not a time is refused before anything runs. Across folders, a table
+read by address builds on the live table its folder has just published, and one
+whose input in another folder did not go live is not attempted either.
 
 Just before a folder whose address dependencies were deferred runs, they are
 resolved in memory to the rows the run has made (see "Dependencies by address").
@@ -8188,12 +8362,13 @@ tree run against an **older server** that has no check-authoring route
 publishes the SQL and exits non-zero on every run until the server is upgraded.
 
 **Order is dependency order and the report names it** (see "Dependency order,
-and a fresh stack in one apply" above). For a tree whose rows all exist it
-changes nothing a path order would not — a derived table's draft builds against
-its inputs' LIVE data and a commit cascades server-side, so a folder deployed
-"too early" self-heals on the next run. It exists for the rows that do NOT exist
+and a fresh stack in one apply" above). It exists for the rows that do NOT exist
 yet: an input table, a workflow a marker runs, an app an automation names has to
-be there before the folder that names it is pushed.
+be there before the folder that names it is pushed. For tables whose rows all
+exist it orders the builds too: a derived table's draft builds against its
+inputs' LIVE data, so each changed table goes live before the tables reading it
+are built, and the readers it holds rebuild once at the release (see "Tables go
+live in order" above).
 
 **An interrupt finishes the report.** Ctrl-C 20 folders into 30 leaves a tree
 that is part live and part not, which is exactly the state that needs a report:
@@ -8301,7 +8476,7 @@ file and apply checked out, rebuilt and published every table in the tree on
 every run. Under `LiveFirst`, with no draft open:
 
 - a bound table whose live row already holds its SQL, its documented header and
-  its declared name is left alone;
+  its declared name is left alone, unless the run plans it rebuild only;
 - a metric whose live recipe is the same JSON as the file's, whose prose agrees,
   and whose declared calendar the row already holds is left alone. The calendar
   is compared on the recipe route's own rule (`metricZoneHeld`): an absent key
@@ -8375,8 +8550,9 @@ is the honest edge of the claim.
 
 **`--dry-run`** prints, per creation unit, what apply would attempt, off the same
 `applyDecision` values apply then executes. It runs under the read-only guard
-`ronja propose` plans under: any request but a read, the workflow validate and
-a database's migration status is refused before it is sent. A dry run that
+`ronja propose` plans under: any request but a read, the workflow validate, an
+app's compile (`POST /dataapp/compile`) and a database's migration status is
+refused before it is sent. A dry run that
 would have sent a write exits 2 naming it ("the dry run would have sent …,
 which a dry run never sends, so it was refused before it was sent"): that is a
 bug in ronja worth reporting, not something to retry. It counts **creates as well as
@@ -8404,7 +8580,12 @@ older CLI's baseline — under `not_deployed` (exit 1), or under `draft_open`
 when the only thing that refuses is an open draft of the row in a folder with
 no local baseline. (An app whose unit is an `adopt`, because a change list
 created it and the lock its deploy wrote stayed on the copy, is asked only its
-file limit.) That is exact as of the read, and it is
+file limit.) Each workflow or app folder the apply would write is then asked
+the deploy's checks of its code: its validation, judged as the push judges it,
+a code change on a retired runtime, and an app's compile (`POST
+/dataapp/compile`), each refused `not_deployed`, with the exceptions and notes
+under [Asking for approval](#asking-for-approval-ronja-propose) step 2. The
+comparison with live is exact as of the read, and it is
 one of the two places `unchanged` (`applyActionUnchanged`) appears: the
 decision apply executes never carries it. The other is a **pipeline** or
 **automation** folder (classic or adopted — apply runs both LiveFirst), compared
@@ -8632,9 +8813,9 @@ What it does:
 
 1. **Plans** the tree with the same code as `ronja sync apply --dry-run
    --allow-create --json`, in process, under the read-only guard every dry
-   run plans under: any request but a read (and the workflow validate and a
-   database's migration status, which save nothing) is refused before it is
-   sent. Under the same guard it asks each
+   run plans under: any request but a read (and the workflow validate, an
+   app's compile and a database's migration status, which save nothing) is
+   refused before it is sent. Under the same guard it asks each
    migrations folder bound to a managed database on this instance and
    organization (its `.ronja/database.json`) what a push would apply, as
    `ronja db migrate status` does, always as a dry run. A folder with nothing
@@ -8661,6 +8842,56 @@ What it does:
      past. A folder with a local baseline is also asked as itself, so a change
      this checkout knows was made on live since its last sync is refused too.
      An app whose unit is an `adopt` is asked only its file limit.
+   - a workflow or app **Ronja's deploy would refuse for its code**, asked
+     of each folder the deploy writes (one live already holds is not asked,
+     as the deploy does not ask it), each refused `not_deployed` with the
+     deploy's own reason:
+
+     ```
+     nothing was proposed: a change list has to plan cleanly, and `ronja sync apply --dry-run --allow-create` says:
+       workflows/report: refused (not_deployed) — 1 error — main.py: … — nothing was saved
+       workflows/legacy: refused (not_deployed) — 1 error — main.py: this changes the code of a runtime-1 workflow (…); runtime 1 and 2 are retired: rewrite it for runtime 3 (read tables with tools.query) and set runtimeVersion 3, or leave its code, entrypoint, parameters, packages and logins as they are — nothing was saved
+       apps/orders: refused (not_deployed) — the app does not compile: …
+     ```
+
+     1. **A workflow whose validation has an error**, judged as `wf push`
+        judges it, from the same `POST /workflow/validate` request: the
+        errors, up to three, then "and N more", and a login it binds that you
+        cannot reach (the deploy would save the workflow without it, then
+        refuse). One exception: a table named **by its name**, or a table,
+        module or workflow named **by the alias of a folder this list
+        creates**, is printed as a note ("not refused here: it names its row by
+        a name or an alias this list may create first; the deploy refuses it
+        otherwise"), since the list may create it before that workflow
+        deploys. An id, an alias no folder of the tree creates, and a module
+        or workflow named by its plain name still refuse. A misspelled table
+        name is therefore caught only by the deploy.
+     2. **A change to the code, entrypoint, parameters or packages of a
+        workflow on retired runtime 1 or 2**: validate, told the live
+        workflow, reports `retired_runtime_code_change` with the
+        commit's reason. Rewrite it for runtime 3 (read tables with
+        `tools.query`) and set `runtimeVersion` 3, or leave its code,
+        entrypoint, parameters, packages and logins as they are.
+     3. **An app that does not compile**: each app the list creates or
+        updates is sent, as the push would write it, to `POST
+        /dataapp/compile`, which makes a draft build's checks and saves
+        nothing, with the Folder list its `ronja.json` declares, and the
+        tables, workflows, Agents and Folders this list creates named as
+        `pending`, so an app using one the same list makes is compiled too. Its
+        lint warnings print as notes. An app you can no longer read is
+        `lost`; any other 4xx (an id or capability you cannot give the app, a
+        Feature you cannot read) refuses with the server's sentence; a busy
+        instance is waited out up to three times, each wait at most 10 s and
+        20 s in all, then the folder is
+        `unknown` ("could not compile now: this Ronja is compiling other apps;
+        try again"). A Ronja without the route (a 404 whose body is not JSON)
+        plans the app with the note "not compiled: this Ronja cannot compile
+        an app without saving it; the deploy compiles it".
+
+     What the deploy checks only when it commits (a workflow's bound logins
+     and modules, a pipeline's SQL, an automation's schedule, an Agent's
+     model tier, a migration's SQL) can still fail a list after the
+     approval.
    - an app or workflow **changed in Ronja** since its folder last applied it
      (in the web app, by the chat's tools, from another clone): a change list
      never overwrites that, and the refusal names the files changed there.
@@ -8781,7 +9012,9 @@ What it does:
    nobody has been notified."), the link to the change list, one row per
    change (its key, its kind, its action), a **Release order** block listing
    every folder planned, one per line with its kind, in the order the deploy
-   runs them, as `sync apply --dry-run` lists them (the plan uploaded does not
+   runs them, and under each pipeline folder its changed tables numbered in
+   the order they go live (`2  m.sql  rebuild only, after 1`), as `sync apply
+   --dry-run` lists them (the plan uploaded does not
    carry the order: the deploy works it out again), one `Draft <app>: <link>` line per
    app Ronja stored a draft of (the app as it will look once the list deploys,
    which the person can open from the change list too), or `Draft <app>:

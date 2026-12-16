@@ -19,7 +19,7 @@ import (
 
 // describeManagedReadError says why GET /managed answered nothing usable.
 func describeManagedReadError(err error, f *folder) error {
-	if noManagedRoute(err) {
+	if noRoute(err) {
 		// The router's plain-text breadcrumb: no such route at all.
 		return fmt.Errorf("%s has a folder id, so its state lives on the server — and %s does not serve /api/v2/managed (an instance older than server-side state). Run this folder from a CLI against an instance that does, or `ronja sync unmanage --stack %s` to run it from the lock alone",
 			wfdir.ManifestName, f.Resolved.URL, f.Stack)
@@ -31,10 +31,10 @@ func describeManagedReadError(err error, f *folder) error {
 	return fmt.Errorf("read this folder's state for stack %q (feature %s) from %s: %w", f.Stack, f.Binding.FeatureID, f.Resolved.URL, err)
 }
 
-// noManagedRoute reports whether a /managed request met an instance that does
-// not serve the routes at all: a 404 whose body is the router's plain-text
-// breadcrumb rather than a JSON error. Such an instance holds no server state.
-func noManagedRoute(err error) bool {
+// noRoute reports whether a request met an instance that does not serve its
+// route at all: a 404 whose body is the router's plain-text breadcrumb rather
+// than a handler's JSON error, which an unreadable or missing row also answers.
+func noRoute(err error) bool {
 	var apiErr *api.Error
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && !json.Valid([]byte(apiErr.Body))
 }

@@ -20,7 +20,8 @@
 //
 // prints a key pair, writing nothing to disk: the public half to stamp into a
 // test build with -ldflags -X, the private half for RELEASESIGN_KEY.
-// .github/workflows/cli_test.yml reads them from lines 3 and 7.
+// .github/workflows/cli_test.yml reads them from lines 3 and 7. Neither half
+// starts with "/", which Git Bash would rewrite into a Windows path.
 //
 //	RELEASESIGN_KEY=… go run ./internal/outpost/releasesign sign <file>…
 //
@@ -84,12 +85,12 @@ func run(args []string) error {
 		}
 		return nil
 	case "genkey":
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		pub, seed, err := newKey()
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Public half, for a test build's -ldflags -X:\n\n  %s\n\n", base64.StdEncoding.EncodeToString(pub))
-		fmt.Printf("Private half, for %s in tests and rehearsals only (the production keys live in AWS KMS):\n\n  %s\n", keyEnv, base64.StdEncoding.EncodeToString(priv.Seed()))
+		fmt.Printf("Public half, for a test build's -ldflags -X:\n\n  %s\n\n", pub)
+		fmt.Printf("Private half, for %s in tests and rehearsals only (the production keys live in AWS KMS):\n\n  %s\n", keyEnv, seed)
 		return nil
 	case "sign":
 		if len(args) < 2 {
@@ -114,4 +115,20 @@ func run(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("%q: the commands are message, verify, genkey and sign", args[0])
+}
+
+// Git Bash rewrites a value, or the part of one after an "=", that starts
+// with "/" into a Windows path when it hands it to a Windows program, as
+// cli_test.yml's outpost-windows job does with both halves.
+func newKey() (pub, seed string, err error) {
+	for {
+		pk, sk, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return "", "", err
+		}
+		pub, seed = base64.StdEncoding.EncodeToString(pk), base64.StdEncoding.EncodeToString(sk.Seed())
+		if !strings.HasPrefix(pub, "/") && !strings.HasPrefix(seed, "/") {
+			return pub, seed, nil
+		}
+	}
 }

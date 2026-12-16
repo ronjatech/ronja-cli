@@ -152,7 +152,7 @@ func TestAppPushRefusesOtherPersonsPublish(t *testing.T) {
 	t.Run("take-over discards an own draft opened before the live version", func(t *testing.T) {
 		f := newFakeAppInstance(t)
 		root := clonedApp(t, f)
-		stale := f.AddDraft("app-1", "data_app-stale", api.DataAppFile{Path: "App.tsx", Content: "v1\n"})
+		stale := f.AddDraft("app-1", "data_app-stale", api.DataAppFile{Path: "App.tsx", Content: "v1\n"}, api.DataAppFile{Path: appIconPath, Content: testAppIcon})
 		stale.BaseVersionID = "dav-1"
 		kevinPublishes(f)
 
@@ -237,6 +237,7 @@ func TestAppPushRefusesOtherPersonsPublish(t *testing.T) {
 
 	t.Run("legacy folder holds to its baseline's time", func(t *testing.T) {
 		f := newFakeAppInstance(t)
+		f.iconless = true
 		live := f.AddApp(&api.DataApp{ID: "app-1", Name: "Tid & Attest", UpdatedAt: v1At},
 			api.DataAppFile{Path: "App.tsx", Content: "v1\n"})
 		publishLive(f, "dav-1", otherPublisher, "Kevin", v1At)

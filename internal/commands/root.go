@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/ronjatech/ronja-cli/internal/api"
 	"github.com/ronjatech/ronja-cli/internal/useragent"
@@ -194,9 +195,26 @@ func Execute() {
 // It cancels the WAIT, never the work: a build, a run and a commit all continue
 // server-side whether or not this process is watching, which is what the
 // commands that wait say out loud.
-func signalContext() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+//
+// Under RONJA_CHANGE_LIST_DEADLINE, set by a change list's job, it also ends
+// then, so a command releases what its publishes held before the job stops. A
+// value that is not a time is refused before any command runs.
+func signalContext() (context.Context, context.CancelFunc, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	raw, set := os.LookupEnv(changeListDeadlineEnv)
+	if !set {
+		return ctx, stop, nil
+	}
+	deadline, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return ctx, stop, fmt.Errorf("%s is %q, which is not an RFC 3339 time, so nothing was run", changeListDeadlineEnv, raw)
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	return ctx, func() { cancel(); stop() }, nil
 }
+
+// changeListDeadlineEnv is when a change list's job stops waiting (RFC 3339).
+const changeListDeadlineEnv = "RONJA_CHANGE_LIST_DEADLINE"
 
 // run executes the command tree and returns the process exit code, reporting
 // any failure on stderr.
@@ -211,10 +229,12 @@ func run(args []string) int {
 	if args != nil {
 		root.SetArgs(args)
 	}
-	ctx, stop := signalContext()
+	ctx, stop, err := signalContext()
 	defer stop()
 	code := 0
-	err := refuseUnknownCommand(root, args)
+	if err == nil {
+		err = refuseUnknownCommand(root, args)
+	}
 	if err == nil {
 		err = root.ExecuteContext(ctx)
 	}

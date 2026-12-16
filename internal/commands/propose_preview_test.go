@@ -218,7 +218,7 @@ func TestProposedPreviewsDoNotEscapeMarkup(t *testing.T) {
 	folder := syncApplyFolderReport{Path: proposedApp, Kind: wfdir.KindDataApp, FolderID: "folder-1",
 		Units: []syncApplyUnitReport{{Action: string(applyActionCreate)}},
 		preview: &appPreview{FolderID: "folder-1", Title: "Board",
-			Files: []appPreviewFile{{Path: "App.tsx", Content: "const a = <div>{x && y}</div>\n"}}}}
+			Files: []api.DataAppSourceFile{{Path: "App.tsx", Content: "const a = <div>{x && y}</div>\n"}}}}
 	gzipped, err := proposedPreviews([]syncApplyFolderReport{folder})
 	if err != nil {
 		t.Fatal(err)

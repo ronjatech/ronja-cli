@@ -267,6 +267,13 @@ func (f *folder) declaredAccess() api.DataAppAccess {
 	return f.Codec.accessToWire(f.Manifest.DeclaredAccess())
 }
 
+// appGone is the refusal of a folder whose bound app no longer exists, or that
+// this credential lost access to.
+func appGone(f *folder, appID string) error {
+	return fmt.Errorf("data app %s no longer exists on %s (or you lost access to it) — clone the app you meant into a fresh folder, or remove the binding from %s to start a new one",
+		appID, f.Resolved.URL, wfdir.ManifestPath(f.Root))
+}
+
 // inspectAppTarget reads the binding's current state without changing anything,
 // resolving the caller's draft explicitly.
 func inspectAppTarget(ctx context.Context, client *api.Client, f *folder) (appTarget, error) {
@@ -301,8 +308,7 @@ func inspectAppRow(ctx context.Context, client *api.Client, f *folder) (appTarge
 	app, err := client.GetDataApp(ctx, appID)
 	if err != nil {
 		if api.StatusOf(err) == 404 {
-			return appTarget{}, fmt.Errorf("data app %s no longer exists on %s (or you lost access to it) — clone the app you meant into a fresh folder, or remove the binding from %s to start a new one",
-				appID, f.Resolved.URL, wfdir.ManifestPath(f.Root))
+			return appTarget{}, appGone(f, appID)
 		}
 		if refusal := f.placeOwnRow(ctx, markers.KindDataApp, appID, "", err); refusal != nil {
 			return appTarget{}, refusal

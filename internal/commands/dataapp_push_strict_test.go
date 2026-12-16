@@ -280,6 +280,7 @@ func TestAppPushRefusesToUndoAnotherPersonsChange(t *testing.T) {
 
 	t.Run("a folder with no record names sync adopt", func(t *testing.T) {
 		f := newFakeAppInstance(t)
+		f.iconless = true
 		live := f.AddApp(&api.DataApp{ID: "app-1", Name: "Tid & Attest", UpdatedAt: v1At},
 			api.DataAppFile{Path: "App.tsx", Content: "v1\n"})
 		publishLive(f, "dav-1", fakePrincipal, "Dev", v1At)

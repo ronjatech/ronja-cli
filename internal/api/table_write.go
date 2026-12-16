@@ -376,13 +376,53 @@ func (c *Client) SyncTable(ctx context.Context, id string) error {
 // deliberates while a third version lands gets another 409 — which is why
 // nothing here retries.
 func (c *Client) CommitTableDraft(ctx context.Context, draftID, confirmHeadVersionID, ifDraftVersion string) (DraftVersionEcho, error) {
+	return c.commitTableDraft(ctx, draftID, confirmHeadVersionID, ifDraftVersion, "")
+}
+
+// CommitTableDraftHoldingReaders is CommitTableDraft with `cascade=defer`: the
+// tables built from this one wait for ReleaseCascade (or Ronja's own release
+// about 15 minutes on) rather than rebuilding now. The answer's Cascade says
+// whether the hold took: CascadeDeferred, CascadeImmediate, or empty from a
+// server too old to know the parameter, which committed without holding.
+// Ronja refuses it with a 409 while the live table is building, since that
+// build's landing would release the hold.
+func (c *Client) CommitTableDraftHoldingReaders(ctx context.Context, draftID, confirmHeadVersionID, ifDraftVersion string) (DraftVersionEcho, error) {
+	return c.commitTableDraft(ctx, draftID, confirmHeadVersionID, ifDraftVersion, "defer")
+}
+
+func (c *Client) commitTableDraft(ctx context.Context, draftID, confirmHeadVersionID, ifDraftVersion, cascade string) (DraftVersionEcho, error) {
 	var body any
 	if confirmHeadVersionID != "" || ifDraftVersion != "" {
 		body = TableCommitDraftInput{ConfirmHeadVersionID: confirmHeadVersionID, IfDraftVersion: ifDraftVersion}
 	}
+	path := "feature/model/" + url.PathEscape(draftID) + "/commit"
+	if cascade != "" {
+		path += "?cascade=" + url.QueryEscape(cascade)
+	}
 	var out DraftVersionEcho
-	err := c.doSlow(ctx, "POST", "feature/model/"+url.PathEscape(draftID)+"/commit", body, &out)
+	err := c.doSlow(ctx, "POST", path, body, &out)
 	return out, err
+}
+
+// What a table commit's answer says of its readers: held until released, or
+// rebuilding now.
+const (
+	CascadeDeferred  = "deferred"
+	CascadeImmediate = "immediate"
+)
+
+// MaxReleaseSet is the most tables one ReleaseCascade may name (the server's
+// rmodelv2.MaxReleaseSet; more is a 400).
+const MaxReleaseSet = 100
+
+// ReleaseCascade releases the readers held by deferred writes of tableIDs, so
+// each rebuilds once. A table still building is a 409, and then nothing is
+// released.
+func (c *Client) ReleaseCascade(ctx context.Context, tableIDs []string) error {
+	body := struct {
+		TableIDs []string `json:"tableIds"`
+	}{TableIDs: tableIDs}
+	return c.doSlow(ctx, "POST", "feature/model/cascade", body, nil)
 }
 
 // TableCommitDraftInput is the (optional) body of POST

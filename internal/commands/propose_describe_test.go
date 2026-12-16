@@ -350,7 +350,7 @@ func TestDiscardPrintsTheServersRefusal(t *testing.T) {
 // the same way, and requestPublish is left as the server words it.
 func TestPrintedStepsCarryTheProfile(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
 	dir := filepath.Join(repo, "new")

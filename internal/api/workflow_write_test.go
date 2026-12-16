@@ -436,3 +436,41 @@ func TestConflictIsReportedAsItsOwnStatus(t *testing.T) {
 		t.Errorf("error = %v, want the server's own message", err)
 	}
 }
+
+// An empty list says none and a nil one says "the live workflow's", so only
+// the nil one may be dropped from validate's body.
+func TestValidateInputSendsAnEmptyListAndOmitsANilOne(t *testing.T) {
+	cases := []struct {
+		name string
+		in   ValidateInput
+		want map[string]string
+	}{
+		{"nil lists are left out", ValidateInput{}, map[string]string{}},
+		{"empty lists go up as []", ValidateInput{Parameters: []WorkflowParameter{}, PipPackages: []string{}},
+			map[string]string{"parameters": "[]", "pipPackages": "[]"}},
+		{"a list goes up as itself", ValidateInput{PipPackages: []string{"pandas"}},
+			map[string]string{"pipPackages": `["pandas"]`}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, err := json.Marshal(c.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"parameters", "pipPackages"} {
+				raw, sent := got[key]
+				want, wanted := c.want[key]
+				if sent != wanted || (sent && string(raw) != want) {
+					t.Errorf("%s: got %q (sent %v), want %q (sent %v); body %s", key, raw, sent, want, wanted, b)
+				}
+			}
+			if _, ok := got["featureID"]; !ok {
+				t.Errorf("the embedded fields are lost: %s", b)
+			}
+		})
+	}
+}

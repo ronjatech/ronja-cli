@@ -87,7 +87,7 @@ func importFixture(t *testing.T) *fakeImportInstance {
 		api.WorkflowFile{Path: "main.py", Content: "print('close')\n"})
 	f.app.AddApp(&api.DataApp{ID: "data_app-dash", Lifecycle: api.LifecycleLive, Name: "Sales dashboard", FeatureID: importFeature,
 		DataAppAccess: api.DataAppAccess{AllowedTableIDs: []string{"table-orders-clean"}, AllowedWorkflowIDs: []string{"workflow-close"}}},
-		api.DataAppFile{Path: "App.tsx", Content: importAppTSX})
+		api.DataAppFile{Path: "App.tsx", Content: importAppTSX}, api.DataAppFile{Path: "icon.svg", Content: testAppIcon})
 	f.app.versions["data_app-dash"] = []api.DataApp{{ID: "dav-1"}}
 	f.app.featureScope[importFeature] = "organization"
 

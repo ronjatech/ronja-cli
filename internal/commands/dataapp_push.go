@@ -73,6 +73,10 @@ checks out a fresh one). ` + "`ronja propose --take-over`" + `
 is the other take-over: it releases another folder's claim on a resource.
 --no-validate skips the final compile check.
 
+An app's icon (icon.svg at the folder root) can be replaced, never removed: a
+push from a folder without it, to an app that has one, is refused before any
+write and names the command that fetches it into the folder.
+
 Publishing is a separate step:
 
   ronja app publish                commit the draft, or submit it for review`,
@@ -368,6 +372,9 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		return nil, err
 	}
 	if err := appEntrypointRefusal(f, existing.App); err != nil {
+		return nil, err
+	}
+	if err := refusePushDeletingAppIcon(ctx, client, f, existing, local); err != nil {
 		return nil, err
 	}
 
@@ -1419,7 +1426,9 @@ func reconcileUncertainAppWrite(ctx context.Context, client *api.Client, codec a
 // the row means.
 //
 // The entrypoint is never in this set — it is in `local` by the guard at the top
-// of the push — which matters because the server refuses to delete it.
+// of the push — and neither is the root icon.svg (refusePushDeletingAppIcon
+// stops the push first), which matters because the server refuses to delete
+// either.
 func deleteAppFiles(ctx context.Context, client *api.Client, codec aliasCodec, targetID string, local, remote, landed map[string]string, pre filePreconditions, result *appPushResult) error {
 	deletions := []string{}
 	for path := range remote {

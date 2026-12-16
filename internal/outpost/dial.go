@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// relayTCPDial opens a relay's connection; a test replaces it.
+var relayTCPDial = (&net.Dialer{}).DialContext
+
 // relayDialer dials a relay on port 443 as the outpost's reports reach the
 // server: through the same proxy, trusting the CA file beside the system's.
 // It makes the TLS connection itself because tailscale.com v1.96's dialer
@@ -35,7 +38,7 @@ func relayDialer(cfg *Config) (func(context.Context, string) (net.Conn, error), 
 		}
 		var c net.Conn
 		if pu == nil {
-			c, err = (&net.Dialer{}).DialContext(ctx, "tcp", target)
+			c, err = relayTCPDial(ctx, "tcp", target)
 		} else {
 			c, err = dialThroughProxy(ctx, pu, target, pool)
 		}

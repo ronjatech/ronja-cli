@@ -33,17 +33,12 @@ type appPreviews struct {
 // appPreview is one app. A nil Description, ServerDataOnly or Access is one
 // the push leaves as the live app has it.
 type appPreview struct {
-	FolderID       string             `json:"folderID"`
-	Title          string             `json:"title"`
-	Description    *string            `json:"description,omitempty"`
-	ServerDataOnly *bool              `json:"serverDataOnly,omitempty"`
-	Access         *api.DataAppAccess `json:"access,omitempty"`
-	Files          []appPreviewFile   `json:"files"`
-}
-
-type appPreviewFile struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	FolderID       string                  `json:"folderID"`
+	Title          string                  `json:"title"`
+	Description    *string                 `json:"description,omitempty"`
+	ServerDataOnly *bool                   `json:"serverDataOnly,omitempty"`
+	Access         *api.DataAppAccess      `json:"access,omitempty"`
+	Files          []api.DataAppSourceFile `json:"files"`
 }
 
 // buildAppPreview is f as its push writes it: every local file in wire form
@@ -58,9 +53,9 @@ func buildAppPreview(f *folder, folderID string, create bool) (*appPreview, erro
 	if err := checkAppPushable(local); err != nil {
 		return nil, err
 	}
-	p := &appPreview{FolderID: folderID, Title: f.Manifest.Title, Files: []appPreviewFile{}}
+	p := &appPreview{FolderID: folderID, Title: f.Manifest.Title, Files: []api.DataAppSourceFile{}}
 	for _, path := range sortedPaths(local) {
-		p.Files = append(p.Files, appPreviewFile{Path: path, Content: f.Codec.toWire(local[path])})
+		p.Files = append(p.Files, api.DataAppSourceFile{Path: path, Content: f.Codec.toWire(local[path])})
 	}
 	switch {
 	case create:
@@ -88,7 +83,7 @@ func previewDigest(p appPreview) string {
 		}
 	}
 	files := slices.Clone(p.Files)
-	slices.SortFunc(files, func(a, b appPreviewFile) int {
+	slices.SortFunc(files, func(a, b api.DataAppSourceFile) int {
 		switch {
 		case a.Path < b.Path:
 			return -1

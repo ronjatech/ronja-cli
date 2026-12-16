@@ -539,12 +539,12 @@ func adoptStackName(m *wfdir.Manifest) string {
 // before proposing again rather than a command that deploys directly.
 var planningProposal bool
 
-// dryRunReadAllow admits the one other non-GET planning sends, the workflow
-// validate, which saves nothing; the guard itself admits a migration status
-// (api.MigrationStatus). Every `sync apply --dry-run` and propose plan under
-// it.
+// dryRunReadAllow admits the other non-GETs planning sends, the workflow
+// validate and the app compile, which save nothing; the guard itself admits a
+// migration status (api.MigrationStatus). Every `sync apply --dry-run` and
+// propose plan under it.
 func dryRunReadAllow(method, path string) bool {
-	return method == "POST" && path == "workflow/validate"
+	return method == "POST" && (path == "workflow/validate" || path == "dataapp/compile")
 }
 
 // proposeGuardError is the refusal of a write planning tried to send, which

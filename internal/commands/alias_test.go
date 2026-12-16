@@ -335,6 +335,7 @@ func TestAppPushOfAnAliasAccessFolderIsUpToDateOnTheSecondRun(t *testing.T) {
 // by hand rather than by creating the app.
 func TestAppPushOfAPromotedAliasAccessFolderSendsNoPatch(t *testing.T) {
 	f := newFakeAppInstance(t)
+	f.iconless = true
 	live := f.AddApp(&api.DataApp{
 		ID:            "data_app-1",
 		DataAppAccess: api.DataAppAccess{AllowedTableIDs: []string{"table-orders"}},

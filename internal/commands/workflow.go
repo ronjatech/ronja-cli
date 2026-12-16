@@ -384,6 +384,10 @@ type folder struct {
 	// name, as the plan-time gate's validate resolved them; nil when it did not
 	// ask (sync_apply_folders.go).
 	namedFolders []namedFolder
+	// validation is the plan-time gate's validate answer, which a dry run
+	// judges as the push would (judgePlannedValidation); nil when it did not
+	// ask.
+	validation *api.ValidateResult
 	// spaceStep is the tree command's step this folder is in, which reports
 	// the Space refusals it meets (spaceRefusal); nil outside one.
 	spaceStep *spaceStep

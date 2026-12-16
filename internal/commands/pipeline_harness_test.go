@@ -118,6 +118,27 @@ type fakePipelineInstance struct {
 	// next GET of it: the server's contract since a build is claimed before the
 	// request is answered. Off, a sync lands the build before it answers.
 	claimOnSync bool
+	// olderCommit answers a table commit as a server older than cascade=defer:
+	// no `cascade` in the answer, and nothing held.
+	olderCommit bool
+	// buildingAtCommit answers this many deferred commits of a draft of the
+	// keyed live table 409, the live table building, as the server refuses a
+	// hold its build's landing would release; the GET that watches it lands it.
+	buildingAtCommit map[string]int
+	// cascades is each table commit's live table and the cascade it asked
+	// for, "table?cascade".
+	cascades []string
+	// held is each live table whose readers a deferred commit holds until a
+	// release names it.
+	held map[string]bool
+	// releases is each POST /feature/model/cascade's table ids; refuseRelease
+	// answers this many releases naming the table 409, as for a table still
+	// building, without the table reading as building (-1: every one).
+	releases      [][]string
+	refuseRelease map[string]int
+	// builtOn is, for each live table, the live code of each table the last
+	// build of a draft of it read, as it was when that build started.
+	builtOn map[string]map[string]string
 
 	// stateAfterRead runs ONCE, immediately after GET :id/draft has been served,
 	// and is how a test opens the window layer 1 exists to close: the CLI has
@@ -323,6 +344,10 @@ func newFakePipelineInstance(t *testing.T) *fakePipelineInstance {
 		syncOutcomeByName: map[string]string{},
 		syncMessage:       map[string]string{},
 		rejectCommit:      map[string]bool{},
+		buildingAtCommit:  map[string]int{},
+		held:              map[string]bool{},
+		refuseRelease:     map[string]int{},
+		builtOn:           map[string]map[string]string{},
 		syncBusy:          map[string]int{},
 		failGet:           map[string]int{},
 		failGetOnce:       map[string]int{},
@@ -721,6 +746,10 @@ func (f *fakePipelineInstance) serveModel(w http.ResponseWriter, r *http.Request
 		f.serveCreateMetric(w, r)
 		return
 	}
+	if rest == "cascade" && r.Method == http.MethodPost {
+		f.serveReleaseCascade(w, r)
+		return
+	}
 
 	id, action, _ := strings.Cut(rest, "/")
 	switch {
@@ -759,7 +788,19 @@ func (f *fakePipelineInstance) serveModel(w http.ResponseWriter, r *http.Request
 		if draft := f.tables[id]; draft != nil && refuseDraftAt(w, "table "+strconv.Quote(draft.Name), in.IfDraftVersion, draft.UpdatedAt) {
 			return
 		}
-		f.serveCommit(w, id, in.ConfirmHeadVersionID, in.IfDraftVersion)
+		cascade := r.URL.Query().Get("cascade")
+		if draft := f.tables[id]; draft != nil {
+			f.cascades = append(f.cascades, draft.ParentModelID+"?"+cascade)
+		}
+		if draft := f.tables[id]; draft != nil && cascade == "defer" && f.buildingAtCommit[draft.ParentModelID] > 0 {
+			f.buildingAtCommit[draft.ParentModelID]--
+			if live := f.tables[draft.ParentModelID]; live != nil {
+				live.Status = api.TableStatusBuilding
+			}
+			http.Error(w, `{"error":"table `+draft.ParentModelID+` is building, so cascade=defer cannot hold its readers: commit again with cascade=defer once that build lands"}`, http.StatusConflict)
+			return
+		}
+		f.serveCommit(w, id, in.ConfirmHeadVersionID, in.IfDraftVersion, cascade)
 
 	case action == "discard" && r.Method == http.MethodPost:
 		draft := f.tables[id]
@@ -1090,6 +1131,15 @@ func (f *fakePipelineInstance) serveSync(w http.ResponseWriter, id string) {
 	}
 	f.syncs = append(f.syncs, id)
 	f.synced[id] = true
+	if row.ParentModelID != "" {
+		read := map[string]string{}
+		for _, input := range row.InputModels {
+			if live := f.tables[input]; live != nil {
+				read[input] = live.Code
+			}
+		}
+		f.builtOn[row.ParentModelID] = read
+	}
 	// Cleared at the start of every rebuild, so a present error always describes
 	// the LATEST build.
 	delete(f.buildErr, id)
@@ -1162,7 +1212,7 @@ func (f *fakePipelineInstance) applyBuildOutcome(id string) {
 	}
 }
 
-func (f *fakePipelineInstance) serveCommit(w http.ResponseWriter, draftID, confirmHeadVersionID, ifDraftVersion string) {
+func (f *fakePipelineInstance) serveCommit(w http.ResponseWriter, draftID, confirmHeadVersionID, ifDraftVersion, cascade string) {
 	if status := f.failCommit[draftID]; status != 0 {
 		http.Error(w, `{"error":"admin required to commit into a shared feature"}`, status)
 		return
@@ -1252,7 +1302,46 @@ func (f *fakePipelineInstance) serveCommit(w http.ResponseWriter, draftID, confi
 		f.synced[parent.ID] = true
 	}
 	f.dropDraft(draftID)
-	writeJSON(w, echoOf(ifDraftVersion))
+	echo := echoOf(ifDraftVersion)
+	switch {
+	case f.olderCommit:
+	case cascade == "defer" && parent != nil:
+		echo.Cascade = api.CascadeDeferred
+		f.held[parent.ID] = true
+	default:
+		echo.Cascade = api.CascadeImmediate
+	}
+	writeJSON(w, echo)
+}
+
+// serveReleaseCascade releases the readers the named tables' deferred commits
+// hold. A table still building is a 409, and nothing is released.
+func (f *fakePipelineInstance) serveReleaseCascade(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		TableIDs []string `json:"tableIds"`
+	}
+	decodeBody(f.t, r, &in)
+	for _, id := range in.TableIDs {
+		row := f.tables[id]
+		if n := f.refuseRelease[id]; n != 0 || (row != nil && row.Status == api.TableStatusBuilding) {
+			if n > 0 {
+				f.refuseRelease[id]--
+			}
+			http.Error(w, `{"error":"`+id+` is still building"}`, http.StatusConflict)
+			return
+		}
+	}
+	f.releases = append(f.releases, append([]string{}, in.TableIDs...))
+	released, notPending := []string{}, []string{}
+	for _, id := range in.TableIDs {
+		if f.held[id] {
+			delete(f.held, id)
+			released = append(released, id)
+		} else {
+			notPending = append(notPending, id)
+		}
+	}
+	writeJSON(w, map[string][]string{"released": released, "notPending": notPending})
 }
 
 // nameHolder answers the id of a LIVE root row in the feature already holding

@@ -304,7 +304,7 @@ func (imp *featureImport) plan() error {
 	imp.admin = imp.callerMayManageTables()
 	inv, err := imp.client.FeatureReferences(imp.ctx, imp.feature.ID, 0)
 	if err != nil {
-		if noManagedRoute(err) {
+		if noRoute(err) {
 			// The router's plain-text 404: no such route on this instance.
 			return fmt.Errorf("%s does not serve a feature's reference inventory (GET /api/v2/feature/:id/references) — it is older than this CLI, and an import rewrites every reference from that inventory. Import against an instance that serves it, or use a `ronja` that matches this one; nothing was written", imp.resolved.URL)
 		}

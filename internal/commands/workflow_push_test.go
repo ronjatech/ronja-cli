@@ -2110,3 +2110,57 @@ func TestPushReportsTheMetadataPatchWarnings(t *testing.T) {
 		t.Errorf("--json warnings = %q, want the metadata patch's warning", got)
 	}
 }
+
+// `wf validate` sends the request `wf push` does, naming the workflow, so it
+// reports a code change the server refuses only for a named workflow.
+func TestValidateReportsWhatThePushIsRefused(t *testing.T) {
+	f := newFakeInstance(t)
+	f.AddWorkflow(&api.Workflow{ID: "wf-1", FeatureID: "feat-1", Lifecycle: api.LifecycleLive, RuntimeVersion: 2},
+		api.WorkflowFile{Path: "main.py", Content: "M\n"})
+	signIn(t, f)
+	root := cloneFolder(t, f, "wf-1")
+	f.validateFor = func(in api.ValidateInput) *api.ValidateResult {
+		if in.WorkflowID != "wf-1" {
+			return nil
+		}
+		return &api.ValidateResult{Findings: []api.ValidateFinding{{Severity: api.SeverityError, Code: "retired_runtime_code_change", Path: "main.py",
+			Message: "this changes the code of a runtime-2 workflow"}}}
+	}
+	writeLocal(t, root, "main.py", "changed\n")
+
+	if _, err := runCLI(t, root, "wf", "push"); err == nil {
+		t.Fatal("the push was not refused")
+	}
+	out, err := runCLI(t, root, "wf", "validate", "--json")
+	if err == nil || !strings.Contains(out, "retired_runtime_code_change") {
+		t.Fatalf("validate: %v\n%s", err, out)
+	}
+	if last := f.validated[len(f.validated)-1]; last.WorkflowID != "wf-1" || last.RuntimeVersion != 2 {
+		t.Errorf("validate sent workflow %q on runtime %d, want wf-1 on 2", last.WorkflowID, last.RuntimeVersion)
+	}
+}
+
+// A folder with no stack whose workflow moved to another feature is refused
+// naming the featureID its ronja.json gives, with no stack in the sentence.
+func TestPushOfAMovedWorkflowWithoutAStackNamesItsFeatureID(t *testing.T) {
+	f := newFakeInstance(t)
+	f.AddWorkflow(&api.Workflow{ID: "wf-1", FeatureID: "feat-1", Lifecycle: api.LifecycleLive},
+		api.WorkflowFile{Path: "main.py", Content: "M\n"})
+	signIn(t, f)
+	root := cloneFolder(t, f, "wf-1")
+	f.workflows["wf-1"].FeatureID = "feat-2"
+	writeLocal(t, root, "main.py", "changed\n")
+
+	_, err := runCLI(t, root, "wf", "push")
+	if err == nil {
+		t.Fatal("the push was not refused")
+	}
+	for _, want := range []string{"now lives in feature feat-2", "feat-1 its featureID names", "set featureID in ronja.json to feat-2"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "stack") {
+		t.Errorf("the refusal names a stack: %v", err)
+	}
+}

@@ -28,7 +28,7 @@ func setupFixture(t *testing.T) (*fakeImportInstance, string) {
 // folder, says both and that ronja.json changed, then proposes it.
 func TestProposeSetsUpAnInitializedFolderInOneCommand(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
 	dir := filepath.Join(repo, "new")
@@ -79,7 +79,7 @@ func TestProposeSetsUpAnInitializedFolderInOneCommand(t *testing.T) {
 // plans: a sibling migrations folder bound without --stack is in both lists.
 func TestProposeSetupPlansWhatALaterProposePlans(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
 	db := filepath.Join(repo, "db", "crm")

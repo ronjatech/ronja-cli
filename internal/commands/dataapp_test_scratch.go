@@ -22,12 +22,12 @@ import (
 
 // scratchBody is api/v2/dataapp.ScratchBody.
 type scratchBody struct {
-	ID             string             `json:"id,omitempty"`
-	Title          string             `json:"title"`
-	Description    *string            `json:"description,omitempty"`
-	ServerDataOnly *bool              `json:"serverDataOnly,omitempty"`
-	Access         *api.DataAppAccess `json:"access,omitempty"`
-	Files          []appPreviewFile   `json:"files"`
+	ID             string                  `json:"id,omitempty"`
+	Title          string                  `json:"title"`
+	Description    *string                 `json:"description,omitempty"`
+	ServerDataOnly *bool                   `json:"serverDataOnly,omitempty"`
+	Access         *api.DataAppAccess      `json:"access,omitempty"`
+	Files          []api.DataAppSourceFile `json:"files"`
 }
 
 // appTestScratch is the --json report's scratch block.

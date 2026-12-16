@@ -145,7 +145,7 @@ func devOrderTree(t *testing.T) (*fakeImportInstance, string) {
 		adoptedFolder(t, f, dir, "workflows/b", &wfdir.Manifest{Kind: wfdir.KindWorkflow, Title: "Flow b", Entrypoint: "main.py"},
 			nil, map[string]string{"main.py": "print('b')\n"}),
 		adoptedFolder(t, f, dir, "apps/board", &wfdir.Manifest{Kind: wfdir.KindDataApp, Title: "Board", Entrypoint: wfdir.DataAppKind.DefaultEntrypoint},
-			nil, map[string]string{wfdir.DataAppKind.DefaultEntrypoint: "export default function App() { return null }\n"}),
+			nil, map[string]string{wfdir.DataAppKind.DefaultEntrypoint: "export default function App() { return null }\n", appIconPath: testAppIcon}),
 	}
 	for _, root := range roots {
 		m := loadAnyManifest(t, root)

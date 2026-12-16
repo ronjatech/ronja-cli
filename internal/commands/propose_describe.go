@@ -298,13 +298,7 @@ func printNextStep(out io.Writer, id string, skeleton *api.ChangeListSkeleton, n
 // command reaches the same organization; any other step, such as
 // requestPublish, is returned as it is.
 func carryCredential(step string) string {
-	var flags string
-	if flagProfile != "" {
-		flags += " --profile " + shellArg(flagProfile)
-	}
-	if flagURL != "" {
-		flags += " --url " + shellArg(flagURL)
-	}
+	flags := credentialFlags()
 	if flags == "" {
 		return step
 	}
@@ -318,4 +312,16 @@ func carryCredential(step string) string {
 		}
 	}
 	return strings.Join(parts, "`")
+}
+
+// credentialFlags is the " --profile … --url …" this run used, or "".
+func credentialFlags() string {
+	var flags string
+	if flagProfile != "" {
+		flags += " --profile " + shellArg(flagProfile)
+	}
+	if flagURL != "" {
+		flags += " --url " + shellArg(flagURL)
+	}
+	return flags
 }

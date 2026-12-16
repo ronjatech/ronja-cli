@@ -13,6 +13,10 @@ type applyFolderOut struct {
 	adopted  map[string]string
 	outcomes map[string]unitOutcome
 	ids      map[string]string
+	// tables is a pipeline folder's part of a run that publishes each table
+	// in its turn (sync_apply_tables.go); nil outside one. It is the one
+	// field applyFolder is handed rather than fills in.
+	tables *folderTables
 }
 
 type unitOutcome struct {
@@ -67,6 +71,8 @@ func (o *applyFolderOut) pipelinePushed(push *pipelinePushResult) {
 		switch file.Outcome {
 		case pushOutcomeRefused, pushOutcomeBuildFailed, pushOutcomeDocsFailed:
 			o.set(file.Path, unitOutcomeRefused, file.Error)
+		case pushOutcomeNotAttempted:
+			o.set(file.Path, unitOutcomeNotAttempted, file.Error)
 		}
 	}
 	for _, path := range push.liveAlready {

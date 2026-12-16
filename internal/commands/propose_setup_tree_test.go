@@ -18,7 +18,7 @@ import (
 // folder, a module, a workflow importing that module by address and an app.
 func buildTree(t *testing.T, repo string) {
 	t.Helper()
-	if out, err := runCLI(t, repo, "app", "init", "apps/orders", "--feature", importFeature, "--title", "Orders"); err != nil {
+	if out, err := runAppInit(t, repo, "apps/orders", "--feature", importFeature, "--title", "Orders"); err != nil {
 		t.Fatalf("app init: %v\n%s", err, out)
 	}
 	mod := filepath.Join(repo, "modules", "orderlib")
@@ -188,6 +188,7 @@ func TestProposeTreeSetupNamesEachFolderItsOwnStack(t *testing.T) {
 			for _, app := range []struct{ dir, feature string }{{"apps/finance", financeFeature}, {"apps/sales", importFeature}} {
 				root := filepath.Join(repo, app.dir)
 				writeLocal(t, root, "App.tsx", "export default function App() { return null }\n")
+				writeLocal(t, root, appIconPath, testAppIcon)
 				writeLocal(t, root, wfdir.ManifestName, fmt.Sprintf(`{
   "kind": "dataapp",
   "title": %q,
@@ -228,7 +229,7 @@ func TestProposeTreeSetupNamesEachFolderItsOwnStack(t *testing.T) {
 func TestProposeTreeSetupThatStopsNamesTheFoldersSetUp(t *testing.T) {
 	f, repo := setupFixture(t)
 	for _, name := range []string{"apps/one", "apps/two"} {
-		if out, err := runCLI(t, repo, "app", "init", name, "--feature", importFeature, "--title", name); err != nil {
+		if out, err := runAppInit(t, repo, name, "--feature", importFeature, "--title", name); err != nil {
 			t.Fatalf("init: %v\n%s", err, out)
 		}
 	}
@@ -278,7 +279,7 @@ func TestProposeTreeSetupRefusesBeforeWritingWhenTheTokenMayNotReadManagedState(
 	dirs := []string{"apps/one", "apps/two"}
 	before := map[string]string{}
 	for _, name := range dirs {
-		if out, err := runCLI(t, repo, "app", "init", name, "--feature", importFeature, "--title", name); err != nil {
+		if out, err := runAppInit(t, repo, name, "--feature", importFeature, "--title", name); err != nil {
 			t.Fatalf("init: %v\n%s", err, out)
 		}
 		before[name] = readManifestBytes(t, filepath.Join(repo, name))
@@ -310,7 +311,7 @@ func TestProposeTreeSetupRefusesBeforeWritingWhenTheTokenMayNotReadManagedState(
 func TestProposeTreeSetupRefusedAfterItsStackWasWrittenSaysSo(t *testing.T) {
 	f, repo := setupFixture(t)
 	for _, name := range []string{"apps/one", "apps/two"} {
-		if out, err := runCLI(t, repo, "app", "init", name, "--feature", importFeature, "--title", name); err != nil {
+		if out, err := runAppInit(t, repo, name, "--feature", importFeature, "--title", name); err != nil {
 			t.Fatalf("init: %v\n%s", err, out)
 		}
 	}
@@ -339,7 +340,7 @@ func TestProposeTreeSetupRefusedAfterItsStackWasWrittenSaysSo(t *testing.T) {
 // nothing, so it is no copy of live rows.
 func TestProposeTreeSetsUpAPipelineWhoseLockNamesOnlyADeletedFile(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("app init: %v\n%s", err, out)
 	}
 	if out, err := runCLI(t, repo, "pipeline", "init", "pipelines/sales", "--feature", importFeature); err != nil {
@@ -393,7 +394,7 @@ func TestProposeTreeRefusesACloneNamingItsOwnPropose(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, repo := setupFixture(t)
-			if out, err := runCLI(t, repo, "app", "init", "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
+			if out, err := runAppInit(t, repo, "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
 				t.Fatalf("init: %v\n%s", err, out)
 			}
 			if out, err := runCLI(t, repo, append([]string{"app", "clone", "data_app-kpi", "apps/kpi"}, tc.clone...)...); err != nil {
@@ -483,7 +484,7 @@ func TestProposeTreeSetupRefusesBeforeWritingWhenAFolderIsNotChecked(t *testing.
 // once, so in a tree it is refused like a copy, naming its own propose.
 func TestProposeTreeRefusesAFolderWithAFolderAnchorNamingItsOwnPropose(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("app init: %v\n%s", err, out)
 	}
 	if out, err := runCLI(t, repo, "pipeline", "init", "pipelines/sales", "--feature", importFeature); err != nil {
@@ -554,7 +555,7 @@ func pushDraftIn(t *testing.T, repo, dir string) (string, string) {
 // Ronja, the only write besides the list's upload.
 func TestProposeTreeSetsUpAFolderThatPushedItsOwnDraft(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("app init: %v\n%s", err, out)
 	}
 	_, draftID := pushDraftIn(t, repo, "workflows/drafty")
@@ -595,7 +596,7 @@ func TestProposeTreeSetsUpAFolderThatPushedItsOwnDraft(t *testing.T) {
 // in a tree it is refused naming its own propose, and nothing is written.
 func TestProposeTreeRefusesAFolderWhoseRecordedRowWasPublished(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("app init: %v\n%s", err, out)
 	}
 	_, draftID := pushDraftIn(t, repo, "workflows/drafty")
@@ -629,7 +630,7 @@ func TestProposeTreeRefusesAFolderWhoseRecordedRowWasPublished(t *testing.T) {
 // already set up and the claiming folder's own changed ronja.json.
 func TestProposeTreeSetupWhoseClaimIsRefusedNamesTheFoldersSetUp(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "apps/new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("app init: %v\n%s", err, out)
 	}
 	_, draftID := pushDraftIn(t, repo, "apps/drafty")

@@ -150,7 +150,7 @@ func planNamedFolders(ctx context.Context, planned []plannedFolder) []*plannedNa
 		case ctx.Err() != nil:
 			// The run marks the folders that need it interrupted when it
 			// reaches them.
-			p.outcome, p.detail = unitOutcomeNotAttempted, "not attempted — the run was interrupted"
+			p.outcome, p.detail = unitOutcomeNotAttempted, "not attempted — "+stopReason(ctx)
 			continue
 		default:
 			fmt.Fprintf(os.Stderr, "  --allow-create: creating the Folder %q in feature %s.\n", p.name, p.feature)
@@ -170,7 +170,7 @@ func planNamedFolders(ctx context.Context, planned []plannedFolder) []*plannedNa
 			switch {
 			case ctx.Err() != nil:
 				verdict, reason = verdictUnknown, syncReasonInterrupted
-				detail = fmt.Sprintf("the run was interrupted while creating the Folder %q in feature %s, which may exist now. Nothing of this folder was pushed; the next apply finishes it", p.name, p.feature)
+				detail = fmt.Sprintf("%s while creating the Folder %q in feature %s, which may exist now. Nothing of this folder was pushed; the next apply finishes it", stopReason(ctx), p.name, p.feature)
 			case api.Unanswered(err) || api.IsTimeout(err):
 				verdict, reason = verdictUnknown, syncReasonUnanswered
 			}

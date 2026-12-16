@@ -45,7 +45,8 @@ func lanServer(t *testing.T) (port uint16, ended <-chan struct{}) {
 // tunnelFixture is an outpost holding a real relay, and a job on that relay
 // with its own WireGuard device on a user-space stack at 198.19.0.10. Every
 // connection the forwarder makes lands on the LAN server at target, so only
-// the rule check stands between a refused port and an answer.
+// the rule check stands between a refused port and an answer. Each prep
+// changes the outpost's network before it starts.
 type tunnelFixture struct {
 	n          *Network
 	tp         testPasses
@@ -59,13 +60,16 @@ type tunnelFixture struct {
 	answers    chan string
 }
 
-func newTunnelFixture(t *testing.T, ws bool, reach Reach, target uint16) *tunnelFixture {
+func newTunnelFixture(t *testing.T, ws bool, reach Reach, target uint16, prep ...func(*Network)) *tunnelFixture {
 	t.Helper()
 	fx := &tunnelFixture{host: "relay-a.test", answers: make(chan string, 4)}
 	dial := newRelayFixture(t, ws, fx.host).dial
 	n, keys := testNetwork(t, reach, dial)
 	n.dialTarget = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, fmt.Sprintf("127.0.0.1:%d", target))
+	}
+	for _, p := range prep {
+		p(n)
 	}
 	fx.n = n
 	fx.outpostKey = key.NodePublicFromRaw32(mem.B(keys.Network.PublicKey().Bytes()))

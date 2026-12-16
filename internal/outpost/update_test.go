@@ -701,15 +701,30 @@ func TestTheSupervisorChecksTheKeptReleaseAtEveryStart(t *testing.T) {
 	}
 }
 
-// exitProc exits with code as soon as it starts, and closes exited once its
-// exit is known.
+// exitProc exits with code once released, and closes exited once its exit
+// is known. It is held until the supervisor's first poll: released at once,
+// the supervisor could see the exit before that poll, and the poll would
+// rightly find no report.
 type exitProc struct {
-	code   int
-	exited chan struct{}
+	code            int
+	release, exited chan struct{}
+	once            sync.Once
 }
 
-func (p *exitProc) Wait() int { close(p.exited); return p.code }
-func (p *exitProc) Stop()     {}
+func newExitProc(code int) *exitProc {
+	return &exitProc{code: code, release: make(chan struct{}), exited: make(chan struct{})}
+}
+
+func (p *exitProc) Wait() int { <-p.release; close(p.exited); return p.code }
+func (p *exitProc) Stop()     { p.once.Do(func() { close(p.release) }) }
+
+// exitInSleep is the supervisor's sleep between polls: p exits, and the
+// sleep ends once the supervisor can see that exit.
+func (p *exitProc) exitInSleep() {
+	p.Stop()
+	<-p.exited
+	time.Sleep(20 * time.Millisecond)
+}
 
 // A new release that reports and then exits within one poll, as it does
 // when it stages the next release at once, is kept, not recorded as failed.
@@ -717,7 +732,7 @@ func TestATrialThatReportsAndExitsWithinOnePollIsKept(t *testing.T) {
 	asVersion(t, "v1.0.0")
 	primary, _ := releaseKeysForTest(t)
 	dir := stagedForTrial(t, "v1.1.0", primary)
-	quick := &exitProc{code: ExitUpdate, exited: make(chan struct{})}
+	quick := newExitProc(ExitUpdate)
 	log := &startLog{procs: []process{quick}}
 	polls := 0
 	s := &Supervisor{
@@ -728,8 +743,7 @@ func TestATrialThatReportsAndExitsWithinOnePollIsKept(t *testing.T) {
 		// the exit first.
 		Reported: func(string, time.Time) bool { polls++; return polls > 1 },
 		sleep: func(context.Context, time.Duration) bool {
-			<-quick.exited
-			time.Sleep(20 * time.Millisecond)
+			quick.exitInSleep()
 			return true
 		},
 	}
@@ -798,12 +812,11 @@ func TestATrialThatStagesTheNextReleaseHasItTried(t *testing.T) {
 			// The report lands only after the exit, so the supervisor learns
 			// of the exit first.
 			name:     "exits within one poll",
-			proc:     func(string) process { return &exitProc{code: ExitUpdate, exited: make(chan struct{})} },
+			proc:     func(string) process { return newExitProc(ExitUpdate) },
 			reported: func() func() bool { polls := 0; return func() bool { polls++; return polls > 1 } }(),
 			sleep: func(p process) {
 				if e, ok := p.(*exitProc); ok {
-					<-e.exited
-					time.Sleep(20 * time.Millisecond)
+					e.exitInSleep()
 				}
 			},
 		},

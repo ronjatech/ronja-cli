@@ -2,7 +2,6 @@ package outpost
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -107,6 +105,7 @@ type forwarder struct {
 	dial       func(ctx context.Context, network, address string) (net.Conn, error)
 	lookup     func(ctx context.Context, host string) ([]netip.Addr, error)
 	logf       func(format string, args ...any)
+	debugf     func(format string, args ...any)
 
 	st  *stack.Stack
 	tun *nsTun
@@ -231,10 +230,18 @@ func (f *forwarder) forwardTCP(r *tcp.ForwarderRequest) {
 		out.Close()
 		return
 	}
+	f.debug("run %s → tcp %s opened", p.run, target)
 	go func() {
 		defer untrack()
-		splice(in, out)
+		sent, received := splice(in, out)
+		f.debug("run %s → tcp %s closed: %d bytes sent, %d received", p.run, target, sent, received)
 	}()
+}
+
+func (f *forwarder) debug(format string, args ...any) {
+	if f.debugf != nil {
+		f.debugf(format, args...)
+	}
 }
 
 func (f *forwarder) forwardUDP(r *udp.ForwarderRequest) bool {
@@ -268,21 +275,23 @@ func (f *forwarder) forwardUDP(r *udp.ForwarderRequest) bool {
 	return true
 }
 
-func splice(a, b net.Conn) {
+// splice copies both ways until both end, and answers the bytes each way.
+func splice(a, b net.Conn) (aToB, bToA int64) {
 	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
+	cp := func(dst, src net.Conn, n *int64) {
+		*n, _ = io.Copy(dst, src)
 		if c, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = c.CloseWrite()
 		}
 		done <- struct{}{}
 	}
-	go cp(a, b)
-	go cp(b, a)
+	go cp(b, a, &aToB)
+	go cp(a, b, &bToA)
 	<-done
 	<-done
 	a.Close()
 	b.Close()
+	return aToB, bToA
 }
 
 func (f *forwarder) relayUDP(in *gonet.UDPConn, p admitted, src netip.Addr, target string) {
@@ -301,7 +310,11 @@ func (f *forwarder) relayUDP(in *gonet.UDPConn, p admitted, src netip.Addr, targ
 		return
 	}
 	defer untrack()
+	f.debug("run %s → udp %s opened", p.run, target)
+	var sent, received int64
+	back := make(chan struct{})
 	go func() {
+		defer close(back)
 		buf := make([]byte, 65535)
 		for {
 			_ = out.SetReadDeadline(time.Now().Add(udpIdle))
@@ -310,7 +323,8 @@ func (f *forwarder) relayUDP(in *gonet.UDPConn, p admitted, src netip.Addr, targ
 				in.Close()
 				return
 			}
-			_, _ = in.Write(buf[:n])
+			m, _ := in.Write(buf[:n])
+			received += int64(m)
 		}
 	}()
 	buf := make([]byte, 65535)
@@ -319,87 +333,13 @@ func (f *forwarder) relayUDP(in *gonet.UDPConn, p admitted, src netip.Addr, targ
 		n, err := in.Read(buf)
 		if err != nil {
 			out.Close()
+			<-back
+			f.debug("run %s → udp %s closed: %d bytes sent, %d received", p.run, target, sent, received)
 			return
 		}
-		_, _ = out.Write(buf[:n])
+		m, _ := out.Write(buf[:n])
+		sent += int64(m)
 	}
-}
-
-// serveDNS answers a run's queries on innerAddr port 53 from this machine's
-// resolver, for names under its pass's suffixes that the machine's list
-// allows too; every other name is refused.
-func (f *forwarder) serveDNS(in *gonet.UDPConn, src netip.Addr) {
-	defer in.Close()
-	buf := make([]byte, 4096)
-	for {
-		_ = in.SetReadDeadline(time.Now().Add(dnsIdle))
-		n, err := in.Read(buf)
-		if err != nil {
-			return
-		}
-		p, ok := f.pass(src)
-		if !ok {
-			return
-		}
-		if resp := f.answerDNS(buf[:n], p.dns); resp != nil {
-			_, _ = in.Write(resp)
-		}
-	}
-}
-
-func (f *forwarder) answerDNS(query []byte, passDNS []string) []byte {
-	var parser dnsmessage.Parser
-	h, err := parser.Start(query)
-	if err != nil || h.Response {
-		return nil
-	}
-	qs, err := parser.AllQuestions()
-	if err != nil {
-		return nil
-	}
-	h.Response, h.RecursionAvailable, h.Authoritative = true, true, false
-	var answers []dnsmessage.AResource
-	switch {
-	case len(qs) != 1:
-		h.RCode = dnsmessage.RCodeFormatError
-	case !underSuffix(qs[0].Name.String(), passDNS) || !f.machineAll && !underSuffix(qs[0].Name.String(), f.machineDNS):
-		f.logf("refused the name %s: not under a suffix both lists name", qs[0].Name)
-		h.RCode = dnsmessage.RCodeRefused
-	case qs[0].Class != dnsmessage.ClassINET:
-		h.RCode = dnsmessage.RCodeNotImplemented
-	default:
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		ips, err := f.lookup(ctx, qs[0].Name.String())
-		cancel()
-		var dnsErr *net.DNSError
-		switch {
-		case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
-			h.RCode = dnsmessage.RCodeNameError
-		case err != nil:
-			h.RCode = dnsmessage.RCodeServerFailure
-		case qs[0].Type == dnsmessage.TypeA:
-			for _, ip := range ips {
-				if ip = ip.Unmap(); ip.Is4() {
-					answers = append(answers, dnsmessage.AResource{A: ip.As4()})
-				}
-			}
-		}
-	}
-	b := dnsmessage.NewBuilder(nil, h)
-	b.EnableCompression()
-	_ = b.StartQuestions()
-	for _, q := range qs {
-		_ = b.Question(q)
-	}
-	_ = b.StartAnswers()
-	for _, a := range answers {
-		_ = b.AResource(dnsmessage.ResourceHeader{Name: qs[0].Name, Class: dnsmessage.ClassINET, TTL: 30}, a)
-	}
-	resp, err := b.Finish()
-	if err != nil {
-		return nil
-	}
-	return resp
 }
 
 // nsTun is the tun.Device wireguard-go writes the runs' packets to: the

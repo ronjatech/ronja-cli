@@ -209,6 +209,23 @@ func TestAppInitNamesTheDeclarableCapabilities(t *testing.T) {
 	}
 }
 
+// init writes no icon, and a new app is published only with one, so its help
+// and its report say so.
+func TestAppInitSaysAnAppIsPublishedOnlyWithAnIcon(t *testing.T) {
+	if long := newDataAppInitCmd().Long; !strings.Contains(long, "cannot be published without icon.svg") {
+		t.Errorf("`ronja app init --help` does not say an app needs an icon to be published:\n%s", long)
+	}
+	f := newFakeAppInstance(t)
+	signInApp(t, f)
+	out, err := runCLI(t, t.TempDir(), "app", "init", "--feature", "feat-1", "--title", "Revenue explorer")
+	if err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if !strings.Contains(out, "cannot be published without icon.svg") {
+		t.Errorf("the post-init report does not say an app needs an icon to be published:\n%s", out)
+	}
+}
+
 // ── Push ────────────────────────────────────────────────────────────────────
 
 // TestAppPushCreatesDraftAppAndSyncs covers the first push: no app exists, so
@@ -1372,6 +1389,7 @@ func TestAppReconcile404BranchIsDormant(t *testing.T) {
 // reason that is nowhere in the file.
 func TestAppPushSyncsAccessBeforeFiles(t *testing.T) {
 	f := newFakeAppInstance(t)
+	f.iconless = true
 	live := f.AddApp(&api.DataApp{ID: "data_app-1"},
 		api.DataAppFile{Path: "App.tsx", Content: "old"})
 	signInApp(t, f)

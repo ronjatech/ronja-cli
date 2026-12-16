@@ -356,7 +356,7 @@ func TestSyncRefusesAnUnderStampedSetting(t *testing.T) {
 // since live has none to compare with.
 func TestAFirstPublishNamesTheSettingsItSets(t *testing.T) {
 	f, repo := setupFixture(t)
-	if out, err := runCLI(t, repo, "app", "init", "new", "--feature", importFeature, "--title", "New"); err != nil {
+	if out, err := runAppInit(t, repo, "new", "--feature", importFeature, "--title", "New"); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
 	dir := filepath.Join(repo, "new")

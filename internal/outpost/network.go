@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -29,6 +31,15 @@ type Network struct {
 	// dialTarget replaces the forwarder's dial in a test, which has no
 	// private network to reach.
 	dialTarget func(ctx context.Context, network, address string) (net.Conn, error)
+	// relayURLs, set only by Foreground, replace the relays the server
+	// names. The server's entries are host names, never parsed as URLs, so
+	// only these can be dialed in plain HTTP.
+	relayURLs []*url.URL
+	// debugf, set only by Foreground, prints what logf leaves out: each
+	// connection with its bytes, DNS answer and tunnel handshake. Never a
+	// private key or what a connection carries; a handshake line names its
+	// peer by WireGuard's short form of the public key.
+	debugf func(format string, args ...any)
 
 	passKey atomic.Pointer[ed25519.PublicKey]
 
@@ -65,6 +76,12 @@ func nodePrivate(raw []byte) (key.NodePrivate, error) {
 // admit passes signed by passKey. No hosts closes everything.
 func (n *Network) Set(hosts []string, passKey string) error {
 	n.setPassKey(passKey)
+	if len(hosts) > 0 && len(n.relayURLs) > 0 {
+		hosts = nil
+		for _, u := range n.relayURLs {
+			hosts = append(hosts, relayName(u))
+		}
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(hosts) == 0 {
@@ -81,6 +98,24 @@ func (n *Network) Set(hosts []string, passKey string) error {
 		n.relays.set(hosts)
 	}
 	return nil
+}
+
+// relayName is how the relay set names a relay given as a URL: the host
+// alone for TLS on 443, host and port for plain HTTP.
+func relayName(u *url.URL) string {
+	if u.Scheme == "http" {
+		return u.Host
+	}
+	return u.Hostname()
+}
+
+func (n *Network) dialRelay(ctx context.Context, name string) (net.Conn, error) {
+	for _, u := range n.relayURLs {
+		if u.Scheme == "http" && u.Host == name {
+			return relayTCPDial(ctx, "tcp", hostPort(u, "80"))
+		}
+	}
+	return n.dial(ctx, name)
 }
 
 func (n *Network) setPassKey(s string) {
@@ -104,7 +139,7 @@ func (n *Network) currentPassKey() ed25519.PublicKey {
 }
 
 func (n *Network) startLocked() error {
-	n.relays = newRelaySet(n.priv, n.dial, n.logf)
+	n.relays = newRelaySet(n.priv, n.dialRelay, n.logf)
 	var dev *device.Device
 	n.peers = newPeers(n.outpostID, n.priv.Public(), n.currentPassKey,
 		func(cfg string) error { return dev.IpcSet(cfg) }, n.logf)
@@ -115,9 +150,21 @@ func (n *Network) startLocked() error {
 	if n.dialTarget != nil {
 		fwd.dial = n.dialTarget
 	}
+	fwd.debugf = n.debugf
+	verbose := device.DiscardLogf
+	if n.debugf != nil {
+		// wireguard-go's per-peer lines start with the peer, a short form of
+		// its public key; its other handshake lines are its own routines.
+		verbose = func(format string, args ...any) {
+			perPeer := strings.HasPrefix(format, "%v - ") || strings.HasPrefix(format, "%s - ")
+			if perPeer && strings.Contains(strings.ToLower(format), "handshake") {
+				n.debugf("tunnel: "+format, args...)
+			}
+		}
+	}
 	n.relays.ctrl, n.relays.gone = n.peers.handle, n.peers.gone
 	dev = device.NewDevice(fwd.tun, n.relays, &device.Logger{
-		Verbosef: device.DiscardLogf,
+		Verbosef: verbose,
 		Errorf:   func(format string, args ...any) { n.logf("wireguard: "+format, args...) },
 	})
 	if err := dev.IpcSet("private_key=" + hex.EncodeToString(n.privRaw) + "\n"); err != nil {

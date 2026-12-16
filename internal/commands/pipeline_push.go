@@ -56,6 +56,9 @@ const (
 	// still does not say what its live row says: nothing is recorded for it,
 	// and the pull is refused as inexpressible.
 	pullOutcomeInexpressible = "pull_inexpressible"
+	// pushOutcomeNotAttempted is a file `sync apply` did not push because a
+	// table it reads did not go live in the run (folderTables.holdBack).
+	pushOutcomeNotAttempted = "not_attempted"
 )
 
 // `ronja pipeline push` syncs each changed .sql file into YOUR draft of its
@@ -303,6 +306,9 @@ type pipelinePushOptions struct {
 	// runPipelinePush: the remedy every drift refusal below names beside
 	// --force in an adopted folder.
 	pullHint string
+	// inOrder is `sync apply`'s run, which publishes each table in its turn
+	// (sync_apply_tables.go).
+	inOrder *folderTables
 }
 
 // refuseCreateUnderApply is the sentence NoCreate refuses with, for both kinds of
@@ -742,6 +748,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 				return nil, err
 			}
 		}
+		targets = opts.inOrder.withRebuilds(targets)
 		if baseline != nil {
 			skipped = pipelineSkippedLive(local, targets, baseline)
 		}
@@ -882,7 +889,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	// counting it among the files that "did not land" tells an author their table
 	// is not there when it is, and tells a script the push produced nothing to
 	// publish when it produced everything.
-	failed, docsFailed, heldByDraft := 0, 0, 0
+	failed, docsFailed, heldByDraft, waiting := 0, 0, 0, 0
 	for _, path := range ordered {
 		// One Ctrl-C, one message. Without this every remaining file makes its
 		// own doomed request and prints its own refusal, turning a single
@@ -891,8 +898,12 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			result.Error = interruptedMessage
 			return result, errors.New(interruptedMessage)
 		}
-		file := pushOneTable(ctx, client, f, codec, inst, path, local[path],
-			upstreamsInPush(codec, local[path], pushing), created, opts)
+		var upstreams []string
+		if opts.inOrder == nil {
+			upstreams = upstreamsInPush(codec, local[path], pushing)
+		}
+		file := pushOneTable(ctx, client, f, codec, inst, path, local[path], upstreams, created, opts)
+		file = opts.inOrder.publish(ctx, client, f, codec, inst, local, file)
 		if file.Outcome == pushOutcomeUpToDate {
 			result.liveAlready = append(result.liveAlready, file.Path)
 			// Recorded as synced, and reported as what it is to a bare push: a
@@ -921,6 +932,9 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			failed++
 			if file.heldByDraft != nil {
 				heldByDraft++
+			}
+			if file.Outcome == pushOutcomeNotAttempted {
+				waiting++
 			}
 		}
 	}
@@ -1051,7 +1065,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	// checks" or "only the tags".
 	if ctx.Err() == nil {
 		switch {
-		case heldByDraft > 0 && heldByDraft == failed && len(problems) == 1:
+		case heldByDraft > 0 && heldByDraft == failed-waiting && len(problems) == 1:
 			return result, draftOpenRefusal{fmt.Errorf("%s%s", result.Error, listFailedFiles(result.failedFiles()))}
 		case failedTags > 0 && failedChecks > 0 && len(problems) == 2:
 			// Tags AND checks, and nothing else: both advisory to the SQL, so
@@ -1389,6 +1403,17 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 		out.Conflict = true
 		return refuse(format, args...)
 	}
+	// heldBack is a file with something to send that `sync apply` does not
+	// attempt, because a table it reads did not go live in the run.
+	heldBack := func() (pipelineFileResult, bool) {
+		why := opts.inOrder.holdBack(codec, path, out.TableID, content)
+		if why == "" {
+			return out, false
+		}
+		out.Outcome, out.Error = pushOutcomeNotAttempted, why
+		fmt.Fprintf(os.Stderr, "  Not attempted: %s — %s\n", path, why)
+		return out, true
+	}
 
 	// `content` is DISK form — the names the author committed. Everything SENT
 	// from here on is `wire`, and everything COMPARED or RECORDED stays disk form.
@@ -1432,6 +1457,11 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 	}
 	if out.TableID == "" && opts.NoCreate {
 		return refuse("%s", refuseCreateUnderApply(path, "table"))
+	}
+	if out.TableID == "" {
+		if held, ok := heldBack(); ok {
+			return held
+		}
 	}
 	if out.TableID == "" {
 		// The DECLARED name when the header has one, and the stem otherwise —
@@ -1809,7 +1839,7 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 	// lands it; skipping the push would not stop that publish (it targets the
 	// recorded drafts), but it would leave the draft unchecked against this
 	// file. That case keeps the ordinary path.
-	if opts.LiveFirst && !out.Created && heldLive {
+	if opts.LiveFirst && !out.Created && heldLive && !opts.inOrder.rebuilds(path) {
 		recordSynced(inst, path, content)
 		// No draft is open — GetTableDraft just said so — so a recorded draft
 		// id names one committed or discarded elsewhere (an admin approved what
@@ -1821,6 +1851,11 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 		}
 		out.Outcome = pushOutcomeUpToDate
 		return out
+	}
+	if !out.Created {
+		if held, ok := heldBack(); ok {
+			return held
+		}
 	}
 
 	if draft == nil {
@@ -1970,7 +2005,7 @@ func pushOneTable(ctx context.Context, client *api.Client, f *folder, codec pipe
 			out.Error = "the build failed and recorded no reason"
 		}
 		// The one failure message that needs a diagnosis rather than a repeat.
-		if hint := pipelineNoDataHint(out.Error, inputs, f.Binding, inst, created); hint != "" {
+		if hint := pipelineNoDataHint(out.Error, inputs, f.Binding, inst, opts.inOrder.unpublished(created)); hint != "" {
 			out.Hint = hint
 			fmt.Fprintf(os.Stderr, "  Note: %s — %s\n", path, hint)
 		}

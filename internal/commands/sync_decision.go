@@ -110,6 +110,11 @@ const (
 	// package, the module's counterpart of an entrypoint, and its push leads
 	// with it for the same reason.
 	syncReasonMissingEntrypoint = "missing_entrypoint"
+	// syncReasonMissingIcon — a data-app folder holds no root icon.svg, and the
+	// run would create a new app from it or remove the icon of an app that has
+	// one (refuseIconlessApp). Presence only: the CLI has no icon parser, and
+	// the server judges the grammar.
+	syncReasonMissingIcon = "missing_icon"
 	// syncReasonModuleMarker — a module file carries a Ronja marker, which the
 	// server refuses at save: modules are marker-free. `module push` refuses it
 	// before its first byte (refuseModuleMarkers), so a preview must too.

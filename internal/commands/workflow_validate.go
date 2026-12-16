@@ -206,30 +206,28 @@ func validateWorkflowFolder(ctx context.Context, client *api.Client, f *folder) 
 	if f.Manifest.ManagesParameters() {
 		params = f.wireParameters()
 	}
-	// The runtime the FOLDER declares, so a candidate is checked against the
-	// rules its author wrote for — and, when it declares none, the runtime the
-	// workflow it would push to runs on, or (a folder with no workflow yet) the
-	// one the instance would create it on, which is what `wf push` pins. Read,
-	// never written: this door saves nothing. See createRuntimeFor and
-	// Manifest.RuntimeForValidate.
-	runtime := f.Manifest.RuntimeForValidate(existing.Workflow)
-	if f.Binding.WorkflowID == "" {
-		if err := requireLanguageSupport(ctx, client, f); err != nil {
-			return out, err
-		}
-		if runtime, err = createRuntimeFor(ctx, client, f); err != nil {
-			return out, err
+	// The request the push sends (workflowGateInput, validateRuntime), naming
+	// the workflow so the server judges the candidate against it. Read, never
+	// written: this door saves nothing. A bound folder whose row could not be
+	// read is checked as files alone, against the runtime it names or none.
+	runtime, workflowID := f.Manifest.Runtime, ""
+	switch {
+	case existing.Workflow != nil:
+		workflowID = existing.Workflow.ID
+		runtime, err = validateRuntime(ctx, client, f, existing.Workflow)
+	case f.Binding.WorkflowID == "":
+		if err = requireLanguageSupport(ctx, client, f); err == nil {
+			runtime, err = validateRuntime(ctx, client, f, nil)
 		}
 	}
-	result, err := client.ValidateWorkflowFiles(ctx, api.ValidateInput{
-		FeatureID:      featureID,
-		Entrypoint:     f.Manifest.Entrypoint,
-		Parameters:     params,
-		PipPackages:    f.Manifest.DeclaredPipPackages(),
-		Files:          validateFilesOf(f.Codec, files),
-		RuntimeVersion: runtime,
-		Language:       languageOnTheWire(f.Manifest),
-	})
+	if err != nil {
+		return out, err
+	}
+	in := workflowGateInput(f, featureID, files, params, runtime, workflowID)
+	result, err := client.ValidateWorkflowFiles(ctx, in)
+	if r := workflowMovedOut(ctx, f, err, in); r != nil {
+		return out, r
+	}
 	if err != nil {
 		if message, ok := explainFeatureUnreachable(err, featureID, f.Resolved); ok {
 			return out, fmt.Errorf("%s\n  %s", message, f.featureFixAdvice())
