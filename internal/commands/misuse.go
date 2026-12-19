@@ -12,7 +12,7 @@ import (
 )
 
 // unknownRootHint is the CLI's design rule, stated where an agent meets it.
-const unknownRootHint = "ronja's commands sync folders; reads and other calls go through ronja api — see ronja api /docs/api/endpoints.md, or ronja --help"
+const unknownRootHint = "ronja's commands sync folders; reads and other calls go through ronja api, SQL through ronja query, a one-off Python script through ronja script — see ronja api /docs/api/endpoints.md, or ronja --help"
 
 // refuseUnknownCommand resolves args the way cobra is about to and refuses a
 // word that names no command. Cobra prints a group's help and exits 0 for one,

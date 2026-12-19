@@ -14,6 +14,7 @@ import (
 
 	"github.com/ronjatech/ronja-cli/internal/api"
 	"github.com/ronjatech/ronja-cli/internal/config"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 )
 
 // ErrNoManifest is returned when a directory (or any of its parents) holds no
@@ -379,6 +380,10 @@ type Manifest struct {
 	Description         *string `json:"description,omitempty"`
 	UseDedicatedCompute *bool   `json:"useDedicatedCompute,omitempty"`
 	ServerDataOnly      *bool   `json:"serverDataOnly,omitempty"`
+	// Tags is a workflow's or data app's `tags` list (taglist.List): absent
+	// leaves the row's tags alone. Not a setting: a push writes it on the live
+	// row, never on a draft.
+	Tags taglist.List `json:"tags,omitzero"`
 	// AllowedFolders is a data app's Folder list, with the three states
 	// Parameters has: absent leaves the row's list alone, [] clears it, and a
 	// list makes the row's give the same roles on the same Folders. Each
@@ -830,13 +835,16 @@ func (m *Manifest) checkSettings(path string) error {
 	if m.UseDedicatedCompute != nil && *m.UseDedicatedCompute && m.IsJS() {
 		return fmt.Errorf("%s declares \"useDedicatedCompute\": true on a JavaScript workflow, which runs on the standard compute only — remove the key", path)
 	}
+	if m.Tags != nil && m.Kind != KindWorkflow && m.Kind != KindDataApp {
+		return fmt.Errorf("%s declares \"tags\", and only a workflow or data-app folder's %s has one (an automation's, an Agent's, a metric's or a table's is in its own file) — remove the key", path, ManifestName)
+	}
 	if m.ServerDataOnly != nil && m.Kind != KindDataApp {
 		return fmt.Errorf("%s declares \"serverDataOnly\", and only a data-app folder has one — remove the key", path)
 	}
 	if m.AllowedFolders != nil && m.Kind != KindDataApp {
 		return fmt.Errorf("%s declares \"allowedFolders\", and only a data-app folder has one in %s (an automation's is in its own file; a workflow's code names its Folders) — remove the key", path, ManifestName)
 	}
-	if err := CheckFolderList(m.AllowedFolders, AppFolderRoles); err != nil {
+	if err := CheckFolderList(m.AllowedFolders); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil

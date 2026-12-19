@@ -498,7 +498,7 @@ type pipelineMetricFileResult struct {
 	// part of Outcome, because the two halves are independent in both
 	// directions: a recipe refusal, a failed build or an up-to-date definition
 	// never skips the tag half, and a tag refusal never fails the recipe.
-	Tags *pipelineMetricTagResult `json:"tags,omitempty"`
+	Tags *tagResult `json:"tags,omitempty"`
 	// Rename is the rename this push STAGED from the file's `"name"`, on the
 	// draft — it reaches the live metric at publish. Absent when the file
 	// declares no name or the metric already holds it.
@@ -725,7 +725,7 @@ func pushOneMetric(ctx context.Context, client *api.Client, f *folder, live live
 			}
 			// THE TAG HALF, straight after the create: the row exists and is a metric
 			// by construction, and nothing the recipe steps below do may stop it.
-			out.Tags = reconcileMetricTags(ctx, client, live, file, out.MetricID, adoptedRow, opts)
+			out.Tags = reconcileMetricTags(ctx, client, live, file, out.MetricID, adoptedRow)
 		}
 	}
 
@@ -769,15 +769,16 @@ func pushOneMetric(ctx context.Context, client *api.Client, f *folder, live live
 				file.Path, out.MetricID, liveRow.Kind)
 		}
 		f.noteTableManagedBy(liveRow)
+		liveNow := metricfile.RecipeSHA256(liveRow.MetricRecipe)
+		if opts.Pull {
+			recordHeldTags(ctx, client, metricTaggedFile(file, out.MetricID), live.tagRecordOf(file.Path, out.MetricID))
+			return pullAnchorMetric(live, file, out, liveRow, liveNow)
+		}
 		// THE TAG HALF, once the row is known to exist and to BE a metric — so a
 		// plain table a stem was bound to is never tagged — and BEFORE the drift
 		// refusals and the up-to-date return below, neither of which is about
-		// tags. See pipeline_metric_tags.go.
-		out.Tags = reconcileMetricTags(ctx, client, live, file, out.MetricID, liveRow, opts)
-		liveNow := metricfile.RecipeSHA256(liveRow.MetricRecipe)
-		if opts.Pull {
-			return pullAnchorMetric(live, file, out, liveRow, liveNow)
-		}
+		// tags. See resource_tags.go.
+		out.Tags = reconcileMetricTags(ctx, client, live, file, out.MetricID, liveRow)
 		if !metricDefinitionMoved(liveBase, liveRow, file) && liveBase != "" {
 			// LIVE EQUALS DESIRED IS NEVER DRIFT (see metricDefinitionMoved): a live
 			// recipe that moved since the recording TO exactly what this file

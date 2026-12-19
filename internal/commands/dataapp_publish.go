@@ -76,15 +76,19 @@ folder has local changes that are not in the draft.`,
 					return emitErr
 				}
 			}
-			if err != nil {
+			// A publish that landed and whose tags did not still reports.
+			if result == nil {
 				return err
 			}
 			result.ManagedInGit = f.notices
 			if flagJSON {
-				return emitJSON(result)
+				if emitErr := emitJSON(result); emitErr != nil {
+					return emitErr
+				}
+				return err
 			}
 			printAppPublishReport(result)
-			return nil
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&noRequestReview, "no-request-review", false,
@@ -125,6 +129,8 @@ type appPublishResult struct {
 	// ManagedInGit is the app's `managedBy`, when a repository folder other
 	// than this one deploys it (managed_notice.go).
 	ManagedInGit []managedNotice `json:"managedInGit,omitempty"`
+	// Tags is set on a FIRST publish only: the folder's `tags` waited for it.
+	Tags *tagResult `json:"tags,omitempty"`
 }
 
 // checkDraft is `sync apply`'s publishOptions.CheckDraft.
@@ -245,7 +251,12 @@ func runAppPublish(ctx context.Context, f *folder, noRequestReview, checkDraft b
 		// returns that one row as both halves.
 		result.AppURL = parent.URL
 		noteBaselineRefresh(f.Kind, refreshAppBaselineFromLive(ctx, client, f, parent.ID, anchorOnLive))
-		return result, nil
+		if !firstPublish {
+			return result, nil
+		}
+		// The tags the pushes held back while only an admin could see it.
+		result.Tags = reconcileLiveTags(ctx, client, f, "", parent.ID, api.LifecycleLive)
+		return result, tagsNotAppliedIn([]fileTags{{wfdir.ManifestName, result.Tags}})
 	}
 
 	// The race the up-front routing cannot close: the feature was shared, or the
@@ -409,6 +420,7 @@ func refreshAppBaselineFromLive(ctx context.Context, client *api.Client, f *fold
 
 func printAppPublishReport(r *appPublishResult) {
 	out := os.Stdout
+	defer printTagResult(out, r.Tags)
 	switch r.Outcome {
 	case outcomeSubmittedForReview:
 		fmt.Fprintf(out, "  Submitted for review — an admin must approve it.\n")

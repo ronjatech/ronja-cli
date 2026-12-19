@@ -30,7 +30,7 @@ Some actions are refused to every token and answer "this action can only be
 taken by a person signed in to Ronja". For an Admin or Super Admin, a trusted
 token may take these ones: inviting, resending and removing members, giving and
 taking roles, putting people in access groups and Spaces, giving groups
-features, people properties, and guests and app rules. Every other such action
+features, people properties, guest groups and app rules. Every other such action
 still needs you in the browser, and every role rule still applies.
 
 ronja trust signs in a second personal token beside the profile's usual one,

@@ -279,6 +279,7 @@ type fakeAppInstance struct {
 	nextID    int
 
 	server *httptest.Server
+	hook   routeHook
 	// Requests records every request served as "METHOD /path", in order — the
 	// cheapest way to assert both that a command avoided a round trip and that
 	// it made the ones it did in the right order (push writes the entrypoint
@@ -310,7 +311,7 @@ func newFakeAppInstance(t *testing.T) *fakeAppInstance {
 	}
 	f.managed = newFakeManaged(t, f.probeRow)
 	f.managed.setRowFeature = func(_, id, feature string) { f.apps[id].FeatureID = feature }
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.server = httptest.NewServer(f.hook.wrap(f.serve))
 	t.Cleanup(f.server.Close)
 	return f
 }

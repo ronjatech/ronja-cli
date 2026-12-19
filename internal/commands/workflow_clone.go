@@ -371,6 +371,11 @@ func writeWorkflowClone(ctx context.Context, client *api.Client, resolved *confi
 	if source.RuntimeVersion != 0 && wfdir.ValidRuntime(source.RuntimeVersion) {
 		manifest.Runtime = source.RuntimeVersion
 	}
+	tags := clonedTags(ctx, client, api.TagTargetWorkflow, wf.IdentityID(), "workflow "+wf.IdentityID())
+	if len(tags) > 0 {
+		manifest.Tags = recordedNames(tags)
+		lock.SetTagsApplied(flagStack, kind, "", wf.IdentityID(), tags)
+	}
 	hooks.finishManifest(manifest)
 	hooks.appliedTitle(lock, source.Title)
 	if err := wfdir.SaveFolder(root, manifest, lock); err != nil {
@@ -381,7 +386,11 @@ func writeWorkflowClone(ctx context.Context, client *api.Client, resolved *confi
 	// may be the draft even though the binding names the live workflow —
 	// de-aliased by the same codec the files were written through (empty,
 	// and so the identity, for a clone).
-	state.Set(wfdir.BaselineKey{Key: key, Stack: flagStack}, baselineFrom(hooks.codec, source, files))
+	baseline := baselineFrom(hooks.codec, source, files)
+	if flagStack == "" {
+		baseline.SetTagsApplied(kind, "", wf.IdentityID(), tags)
+	}
+	state.Set(wfdir.BaselineKey{Key: key, Stack: flagStack}, baseline)
 	if err := wfdir.SaveState(root, state); err != nil {
 		return nil, "", err
 	}

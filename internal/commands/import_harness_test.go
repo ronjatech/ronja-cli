@@ -33,6 +33,8 @@ type fakeImportInstance struct {
 	agents  *fakeAgentInstance
 	managed *fakeManaged
 	inv     *fakeInventory
+	// tags is the tag route of every kind but a table's, which pipe serves.
+	tags *fakeTagRoute
 	// changeLists answers the change-list upload and the migrations route.
 	changeLists *fakeChangeLists
 	// createdFolders are the Folders POST /filesystem/folders made, in order
@@ -116,7 +118,8 @@ func newFakeImportInstance(t *testing.T) *fakeImportInstance {
 	f := &fakeImportInstance{t: t, wf: newFakeInstance(t), app: newFakeAppInstance(t),
 		pipe: newFakePipelineInstance(t), auto: newFakeAutomationInstance(t), agents: newFakeAgentInstance(t), inv: newFakeInventory(),
 		mcpServers: map[string]bool{}, fail: map[string]int{}, failOnce: map[string]int{},
-		codexes: map[string]api.Codex{}, unreadable: map[string]bool{}, changeLists: newFakeChangeLists()}
+		codexes: map[string]api.Codex{}, unreadable: map[string]bool{}, changeLists: newFakeChangeLists(),
+		tags: &fakeTagRoute{catalog: map[string]string{}, on: map[string][]string{}}}
 	// validate's writeTargets resolve against the rows this instance holds,
 	// with the caller's reach (validate_write_targets.go :183-249).
 	f.wf.writeRows = func(kind, id string) (fakeWriteRow, bool) {
@@ -235,6 +238,8 @@ func (f *fakeImportInstance) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]any{"id": id, "name": id})
+	case strings.HasPrefix(p, "/api/v2/tag/of/") && !strings.HasPrefix(p, "/api/v2/tag/of/table/"):
+		f.tags.serve(w, r, strings.TrimPrefix(p, "/api/v2/tag/of/"))
 	case strings.HasPrefix(p, "/api/v2/dataapp"):
 		f.app.serve(w, r)
 	case strings.HasPrefix(p, "/api/v2/automations"):

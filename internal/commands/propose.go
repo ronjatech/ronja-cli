@@ -642,6 +642,9 @@ func passOwnDrafts(ctx context.Context, client *api.Client, folders []syncApplyF
 			edited := u.Draft.UpdatedAt.UTC().Format(time.RFC3339)
 			u.Action = string(applyActionUpdate)
 			u.Detail = fmt.Sprintf("your open draft %s (last edited %s) is discarded when this list deploys", u.Draft.ID, edited)
+			if u.tags != "" {
+				u.Detail += "; " + u.tags
+			}
 			ids = append(ids, fmt.Sprintf("%s (last edited %s)", u.Draft.ID, edited))
 		}
 		line.Verdict, line.Reason = verdictApplied, ""

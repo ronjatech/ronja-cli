@@ -1983,6 +1983,17 @@ func TestMergeAnchorKeepsKeysItDoesNotOwn(t *testing.T) {
 	}
 }
 
+// A metric claim's retired `tagsRefused` goes at the next anchor write; the
+// record beside it, and a newer CLI's key, stay.
+func TestMergeAnchorDropsAMetricsRetiredTagRefusal(t *testing.T) {
+	prev := map[string]any{"tagsRefused": map[string]any{"reason": "at most 20"}, "fromTheFuture": "keep"}
+	applied := []any{map[string]any{"id": "tag-fin", "name": "Finance"}}
+	got := mergeAnchor(prev, wfdir.ManagedMetric, map[string]any{"tagsApplied": applied}, false)
+	if _, kept := got["tagsRefused"]; kept || got["fromTheFuture"] != "keep" || got["tagsApplied"] == nil {
+		t.Fatalf("merged = %v", got)
+	}
+}
+
 // TestManagedRefusesAClaimItsKindCannotHold: a claim under this folder's id
 // that this folder's kind cannot hold at its address means two folders share
 // the id — refused, never adopted.

@@ -15,13 +15,10 @@ type FolderListEntry struct {
 	Role     string `json:"role"`
 }
 
-// The roles a Folder list gives, as the server spells them: an automation's
-// read and add (rdb.MachineFolderRead / MachineFolderAdd), and an app's read
-// and upload for its guests and server for its own code
-// (rdataapp.FolderRole*).
+// The roles a Folder list gives, as the server spells them: read and add, an
+// automation's (rdb.MachineFolderRead / MachineFolderAdd) and an app's
+// (rdb.DataAppFolderRead / DataAppFolderAdd) alike.
 const (
-	FolderRoleRead   = "read"
-	FolderRoleAdd    = "add"
-	FolderRoleUpload = "upload"
-	FolderRoleServer = "server"
+	FolderRoleRead = "read"
+	FolderRoleAdd  = "add"
 )

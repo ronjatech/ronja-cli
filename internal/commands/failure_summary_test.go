@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -213,14 +214,19 @@ func TestSyncApplyDetailIsOneLineWhenFilesFail(t *testing.T) {
 	})
 }
 
-// A metric whose tags failed is listed with the reason the tag half gave.
+// A metric or table file whose tags failed is listed with the reason the tag
+// half gave.
 func TestPipelinePushListsAFailedTagReconcileWithItsReason(t *testing.T) {
-	r := &pipelinePushResult{Metrics: []pipelineMetricFileResult{{
-		Path: "metrics/revenue.json",
-		Tags: &pipelineMetricTagResult{Outcome: tagOutcomeFailed, Reason: "tag \"finance\" does not exist"},
-	}}}
+	failed := func() *tagResult {
+		return &tagResult{Outcome: tagOutcomeFailed, Reason: "tag \"finance\" does not exist"}
+	}
+	r := &pipelinePushResult{
+		Metrics: []pipelineMetricFileResult{{Path: "metrics/revenue.json", Tags: failed()}},
+		Docs:    []pipelineDocsFileResult{{Path: "tables/orders.json", Outcome: docsOutcomeWritten, Tags: failed()}},
+	}
 	got := r.failedFiles()
-	if len(got) != 1 || got[0] != (failedFile{"metrics/revenue.json", "tag \"finance\" does not exist"}) {
-		t.Errorf("failedFiles() = %+v, want the tag half's reason", got)
+	want := []failedFile{{"tables/orders.json", "tag \"finance\" does not exist"}, {"metrics/revenue.json", "tag \"finance\" does not exist"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("failedFiles() = %+v, want the tag half's reason for both", got)
 	}
 }

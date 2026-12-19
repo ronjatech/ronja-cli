@@ -7,7 +7,7 @@ import (
 )
 
 func TestParseSidecarThreeState(t *testing.T) {
-	docs, err := ParseSidecar([]byte(`{"columns":{"amount":"line total"}}`))
+	docs, _, err := ParseSidecar([]byte(`{"columns":{"amount":"line total"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -20,14 +20,14 @@ func TestParseSidecarThreeState(t *testing.T) {
 	if _, managed := docs.Columns["qty"]; managed {
 		t.Fatal("a column the file never names must not be managed")
 	}
-	same, err := ParseSidecar([]byte(`{"columns":{"amount":"line total"}}`))
+	same, _, err := ParseSidecar([]byte(`{"columns":{"amount":"line total"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	if same.Fingerprint() != docs.Fingerprint() {
 		t.Fatal("the same declaration must fingerprint the same")
 	}
-	changed, err := ParseSidecar([]byte(`{"columns":{"amount":"line total","qty":"count"}}`))
+	changed, _, err := ParseSidecar([]byte(`{"columns":{"amount":"line total","qty":"count"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -39,11 +39,11 @@ func TestParseSidecarThreeState(t *testing.T) {
 // Where Fingerprint and MetaSHA256 must differ: in a file, absent and empty are
 // opposite instructions; on a row they say the same thing.
 func TestFingerprintSeparatesAbsentFromEmpty(t *testing.T) {
-	absent, err := ParseSidecar([]byte(`{"columns":{"amount":"x"}}`))
+	absent, _, err := ParseSidecar([]byte(`{"columns":{"amount":"x"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	empty, err := ParseSidecar([]byte(`{"description":"","columns":{"amount":"x"}}`))
+	empty, _, err := ParseSidecar([]byte(`{"description":"","columns":{"amount":"x"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestFingerprintSeparatesAbsentFromEmpty(t *testing.T) {
 }
 
 func TestParseSidecarExplicitEmptyClears(t *testing.T) {
-	docs, err := ParseSidecar([]byte(`{"description":"","columns":{"amount":"","qty":null}}`))
+	docs, _, err := ParseSidecar([]byte(`{"description":"","columns":{"amount":"","qty":null}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -71,6 +71,26 @@ func TestParseSidecarExplicitEmptyClears(t *testing.T) {
 	}
 }
 
+// TestParseSidecarTags: a `tags` list is three-state, apart from the prose,
+// and a file holding only tags documents nothing.
+func TestParseSidecarTags(t *testing.T) {
+	docs, tags, err := ParseSidecar([]byte(`{"tags":[" Finance ","Sales"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !docs.Empty() || tags == nil || strings.Join(tags, ",") != "Finance,Sales" {
+		t.Errorf("docs %+v, tags %v", docs, tags)
+	}
+	_, none, err := ParseSidecar([]byte(`{"description":"x"}`))
+	if err != nil || none != nil {
+		t.Errorf("no key parsed as %v (%v)", none, err)
+	}
+	_, empty, err := ParseSidecar([]byte(`{"tags":[]}`))
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Errorf("[] parsed as %v (%v)", empty, err)
+	}
+}
+
 func TestParseSidecarRefusals(t *testing.T) {
 	tests := []struct {
 		name, body, want string
@@ -82,10 +102,12 @@ func TestParseSidecarRefusals(t *testing.T) {
 		{"blank column name", `{"columns":{"  ":"x"}}`, "blank name"},
 		{"padded column name", `{"columns":{" amount":"x"}}`, "whitespace around it"},
 		{"columns is not an object", `{"columns":["amount"]}`, "not a valid table-documentation file"},
+		{"tags is not a list", `{"tags":"Finance"}`, "not a list of names"},
+		{"tags twice by case", `{"tags":["Finance","finance"]}`, "which are one tag"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ParseSidecar([]byte(tc.body)); err == nil {
+			if _, _, err := ParseSidecar([]byte(tc.body)); err == nil {
 				t.Fatal("want a refusal, got none")
 			} else if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want the refusal to mention %q, got %v", tc.want, err)
@@ -97,7 +119,7 @@ func TestParseSidecarRefusals(t *testing.T) {
 // The join against the table's columns is the server's; the parser must not
 // anticipate it.
 func TestParseSidecarKeepsUnknownColumnNames(t *testing.T) {
-	docs, err := ParseSidecar([]byte(`{"columns":{"renamed_last_week":"still documented"}}`))
+	docs, _, err := ParseSidecar([]byte(`{"columns":{"renamed_last_week":"still documented"}}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -125,7 +147,7 @@ func renderSidecar(d Docs) ([]byte, error) {
 
 func TestRenderSidecarRoundTrips(t *testing.T) {
 	body := []byte("{\"description\":\"One row per invoice.\",\"columns\":{\"amount\":\"line total\"}}")
-	docs, err := ParseSidecar(body)
+	docs, _, err := ParseSidecar(body)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -133,7 +155,7 @@ func TestRenderSidecarRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	again, err := ParseSidecar(out)
+	again, _, err := ParseSidecar(out)
 	if err != nil {
 		t.Fatalf("re-parse: %v", err)
 	}

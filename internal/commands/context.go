@@ -276,7 +276,8 @@ func printContext(resolved *config.Resolved, me *api.Me, authErr error, policy *
 	fmt.Fprintf(out, "Send a bearer token on every /api/v2 request.\n\n")
 	fmt.Fprintf(out, "The simplest way is to let the CLI attach it for you:\n\n")
 	fmt.Fprintf(out, "    ronja api /api/v2/authentication/me\n")
-	fmt.Fprintf(out, "    ronja query \"SELECT region, COUNT(*) FROM {{ ref('table-...') }} GROUP BY 1\"\n\n")
+	fmt.Fprintf(out, "    ronja query \"SELECT region, COUNT(*) FROM {{ ref('table-...') }} GROUP BY 1\"\n")
+	fmt.Fprintf(out, "    ronja script probe.py --param month=2026-10\n\n")
 	fmt.Fprintf(out, "For any other HTTP client:\n\n")
 
 	if resolved.FromEnv {

@@ -336,11 +336,13 @@ type liveHashes struct {
 	lock  *wfdir.Lock
 	stack string
 	inst  *wfdir.InstanceState
+	// tagsNoted is the folder's tagsUnrecordedNoted.
+	tagsNoted *bool
 }
 
 // live is this folder's live-fingerprint store for the stack it is acting on.
 func (f *folder) live(inst *wfdir.InstanceState) liveHashes {
-	return liveHashes{lock: f.Lock, stack: f.Stack, inst: inst}
+	return liveHashes{lock: f.Lock, stack: f.Stack, inst: inst, tagsNoted: &f.tagsUnrecordedNoted}
 }
 
 func (h liveHashes) get(path string) string {
@@ -494,61 +496,7 @@ func (h liveHashes) setMetricSeen(path, metricID, live, declared string) {
 	h.inst.Metrics[path] = entry
 }
 
-// metricTags, setMetricTagsApplied and setMetricTagsRefused are the metric's
-// TAG half, on the same lock/baseline fork as metricSeen and with its nil-inst
-// answer: nothing recorded, which reconciles additively and retries a refusal.
-//
-// The read is keyed by the row the caller is acting on and answers NOTHING for a
-// record taken against another row — LockMetric's invariant, applied at the one
-// place every reader goes through, so no call site can compare one metric's tag
-// ids against another's.
-//
-// The writes never touch the recipe fingerprints; see
-// wfdir.Lock.SetMetricTagsApplied.
-func (h liveHashes) metricTags(path, metricID string) ([]wfdir.AppliedTag, *wfdir.TagsRefusal) {
-	var recorded string
-	var applied []wfdir.AppliedTag
-	var refused *wfdir.TagsRefusal
-	switch {
-	case h.stack != "":
-		recorded, applied, refused = h.lock.MetricTags(h.stack, path)
-	case h.inst == nil:
-		return nil, nil
-	default:
-		entry := h.inst.Metrics[path]
-		recorded, applied, refused = entry.MetricID, entry.TagsApplied, entry.TagsRefused
-	}
-	if metricID == "" || recorded != metricID {
-		return nil, nil
-	}
-	return applied, refused
-}
-
-func (h liveHashes) setMetricTagsApplied(path, metricID string, applied []wfdir.AppliedTag) {
-	if h.stack != "" {
-		h.lock.SetMetricTagsApplied(h.stack, path, metricID, applied)
-		return
-	}
-	h.editLegacyMetric(path, metricID, func(entry *wfdir.MetricState) {
-		entry.TagsApplied = append([]wfdir.AppliedTag(nil), applied...)
-	})
-}
-
-func (h liveHashes) setMetricTagsRefused(path, metricID string, refused *wfdir.TagsRefusal) {
-	if h.stack != "" {
-		h.lock.SetMetricTagsRefused(h.stack, path, metricID, refused)
-		return
-	}
-	h.editLegacyMetric(path, metricID, func(entry *wfdir.MetricState) {
-		entry.TagsRefused = nil
-		if refused != nil {
-			copied := *refused
-			entry.TagsRefused = &copied
-		}
-	})
-}
-
-// editLegacyMetric is the legacy baseline's read-edit-store for the tag half,
+// editLegacyMetric is the legacy baseline's read-edit-store for the name and stem,
 // with setMetricSeen's rules: nowhere to write without a baseline, and a path
 // rebound to a different row keeps nothing.
 func (h liveHashes) editLegacyMetric(path, metricID string, edit func(*wfdir.MetricState)) {

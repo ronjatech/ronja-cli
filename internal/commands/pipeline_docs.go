@@ -2,15 +2,19 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/ronjatech/ronja-cli/internal/api"
+	"github.com/ronjatech/ronja-cli/internal/checkfile"
 	"github.com/ronjatech/ronja-cli/internal/markers"
 	"github.com/ronjatech/ronja-cli/internal/tabledocs"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
@@ -107,7 +111,15 @@ type tableDocsSidecar struct {
 	// The warning says the same sentence and breaks nothing.
 	Warning string `json:"warning,omitempty"`
 
+	// SQLPath is the .sql file this file's stem names: the file then holds
+	// only the tags of the table that .sql file builds, and TableID is read
+	// from the binding after the SQL pass, so a table the push creates is
+	// tagged too.
+	SQLPath string `json:"sqlPath,omitempty"`
+
 	Docs tabledocs.Docs `json:"-"`
+	// Tags is the file's `tags` list, nil for no key.
+	Tags taglist.List `json:"-"`
 }
 
 // readTableDocsSidecars reads a pipeline folder's `tables/` directory.
@@ -157,13 +169,13 @@ func readTableDocsSidecars(root string) ([]tableDocsSidecar, error) {
 			out = append(out, file)
 			continue
 		}
-		docs, err := tabledocs.ParseSidecar(body)
+		docs, tags, err := tabledocs.ParseSidecar(body)
 		if err != nil {
 			file.Problem = err.Error()
 			out = append(out, file)
 			continue
 		}
-		file.Docs = docs
+		file.Docs, file.Tags = docs, tags
 		out = append(out, file)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
@@ -222,9 +234,16 @@ func resolveTableDocsSidecars(f *folder, files []tableDocsSidecar) []tableDocsSi
 			builtBy[id] = path
 		}
 	}
+	var sqlPaths []string
+	if enumeration, err := wfdir.Enumerate(f.Root, f.Kind); err == nil {
+		sqlPaths = sortedPaths(enumeration.Files)
+	}
 	for i := range files {
 		file := &files[i]
 		if file.Problem != "" {
+			continue
+		}
+		if resolveBuiltTableFile(f, file, sqlPaths) {
 			continue
 		}
 		switch {
@@ -247,7 +266,7 @@ func resolveTableDocsSidecars(f *folder, files []tableDocsSidecar) []tableDocsSi
 				file.TableID, owner, owner, tabledocs.HeaderPrefix)
 			continue
 		}
-		if file.Docs.Empty() {
+		if file.Docs.Empty() && file.Tags == nil {
 			// A file that declares nothing is not an error and is not a write.
 			// Said out loud rather than skipped in silence, because a committed
 			// file that does nothing at all is nearly always a file somebody
@@ -260,10 +279,35 @@ func resolveTableDocsSidecars(f *folder, files []tableDocsSidecar) []tableDocsSi
 			// push in that folder from then on, including `push one-file.sql`,
 			// which has nothing to do with it. Nothing is at stake: the file
 			// declares nothing, so nothing is sent and nothing is overwritten.
-			file.Warning = "this file declares no description and no columns, so it documents nothing — fill in \"description\" or \"columns\", or delete it"
+			file.Warning = "this file declares no description, no columns and no tags, so it documents nothing — fill in \"description\", \"columns\" or \"tags\", or delete it"
 		}
 	}
 	return files
+}
+
+// resolveBuiltTableFile ties a file named by a .sql file's stem to that file,
+// with no network, as a checks file is (checkfile.ResolveStem refuses a stem
+// two .sql files share). It reports false for a file no .sql stem names.
+// A dependency alias never equals a stem (CheckAliasCollisions), so such a
+// file is never also an alias's.
+func resolveBuiltTableFile(f *folder, file *tableDocsSidecar, sqlPaths []string) bool {
+	if !slices.ContainsFunc(sqlPaths, func(p string) bool { return tableNameFor(p) == file.Alias }) {
+		return false
+	}
+	sqlPath, err := checkfile.ResolveStem(file.Alias, sqlPaths)
+	switch {
+	case err != nil:
+		file.Problem = err.Error()
+	case !file.Docs.Empty():
+		file.Problem = fmt.Sprintf("this file is named after %s, a table this folder builds, and holds only that table's \"tags\" — its description and columns go in %s's `%s` header (`-- @column` for a column). Move them there and keep only \"tags\" here",
+			sqlPath, sqlPath, tabledocs.HeaderPrefix)
+	default:
+		file.SQLPath, file.TableID = sqlPath, f.Binding.Tables[sqlPath]
+		if file.Tags == nil {
+			file.Warning = "this file declares no tags, so it does nothing — fill in \"tags\", or delete it"
+		}
+	}
+	return true
 }
 
 // tableDocsFieldRefs reports each sidecar's alias as a USE of that alias, in the
@@ -569,6 +613,8 @@ type pipelineDocsFileResult struct {
 	// Warning is a note about a file that is nonetheless fine — see
 	// tableDocsSidecar.Warning. Never a reason for a non-zero exit.
 	Warning string `json:"warning,omitempty"`
+	// Tags is what this push did about the file's `tags`, nil with no key.
+	Tags *tagResult `json:"tags,omitempty"`
 	// drift marks a refusal for drift — what `ronja <kind> pull` takes into an
 	// adopted folder — so the run's summary can name it.
 	drift bool
@@ -605,7 +651,24 @@ func pushTableDocs(ctx context.Context, client *api.Client, f *folder, inst *wfd
 			})
 			continue
 		}
-		out = append(out, pushOneTableDocs(ctx, client, live, file, opts))
+		if file.SQLPath != "" {
+			file.TableID = f.Binding.Tables[file.SQLPath]
+		}
+		res := pushOneTableDocs(ctx, client, live, file, opts)
+		// The tags, apart from the prose in both directions: a refused or
+		// drifted description holds back no tag, and a tag holds back no prose.
+		switch {
+		case file.Problem != "":
+		case opts.Pull:
+			recordHeldTags(ctx, client, tableTaggedFile(file), live.tagRecordOf(file.Path, file.TableID))
+		case file.TableID == "" && file.Tags != nil:
+			// Its table was not created: this push refused the create, or it failed.
+			res.Tags = &tagResult{Outcome: tagOutcomeWaiting, noun: "table",
+				Reason: file.SQLPath + " has no table yet, so its tags wait for it"}
+		default:
+			res.Tags = reconcileTableFileTags(ctx, client, live, file)
+		}
+		out = append(out, res)
 		// Saved after EVERY sidecar, exactly as the SQL loop saves after every
 		// file and for the same reason: the write has really landed on the server,
 		// so a run that dies on the next file must not lose the recording of it.
@@ -617,6 +680,30 @@ func pushTableDocs(ctx context.Context, client *api.Client, f *folder, inst *wfd
 		}
 	}
 	return out
+}
+
+// tagsOnlyFile is a table file holding only a `tags` list, as clone and pull
+// write one.
+func tagsOnlyFile(names []string) string {
+	body, _ := json.MarshalIndent(map[string][]string{"tags": names}, "", "  ")
+	return string(body) + "\n"
+}
+
+// reconcileTableFileTags reads the table only for a file with a list, to skip
+// an archived or hidden one; a row it cannot read is left to the tag call to
+// fail on.
+func reconcileTableFileTags(ctx context.Context, client *api.Client, live liveHashes, file tableDocsSidecar) *tagResult {
+	tagged := tableTaggedFile(file)
+	var row *api.Table
+	if tagged.Tags != nil && tagged.ID != "" {
+		row, _ = client.GetTable(ctx, file.TableID)
+	}
+	return reconcileTableTags(ctx, client, tagged, live.tagRecordOf(file.Path, file.TableID), row)
+}
+
+// tableTaggedFile is a table file's `tags` list, on the table it names.
+func tableTaggedFile(file tableDocsSidecar) taggedFile {
+	return taggedFile{Path: file.Path, Tags: file.Tags, Kind: api.TagTargetTable, Noun: "table", ID: file.TableID}
 }
 
 // recordedDocsSeen is what this folder recorded about a sidecar's table — the
@@ -663,7 +750,9 @@ func pushOneTableDocs(ctx context.Context, client *api.Client, live liveHashes,
 	if file.Docs.Empty() {
 		out.Outcome = docsOutcomeNothing
 		out.Warning = file.Warning
-		fmt.Fprintf(os.Stderr, "  Note: %s — %s\n", file.Path, out.Warning)
+		if out.Warning != "" {
+			fmt.Fprintf(os.Stderr, "  Note: %s — %s\n", file.Path, out.Warning)
+		}
 		return out
 	}
 
@@ -846,6 +935,12 @@ func oneDocsStatus(ctx context.Context, client *api.Client, live liveHashes, fil
 		out.Drift = driftUnreadable
 		return out
 	}
+	if file.TableID == "" {
+		// A tags file whose table this folder's push will create.
+		out.WillCreate, out.sqlPath = true, file.SQLPath
+		out.Tags, out.TagsPending = tagStatusOf(ctx, client, tableTaggedFile(file), tagRecord{}, false)
+		return out
+	}
 	row, err := client.GetTable(ctx, file.TableID)
 	if err != nil {
 		out.Problem = fmt.Sprintf("could not read %s: %v", file.TableID, err)
@@ -853,12 +948,12 @@ func oneDocsStatus(ctx context.Context, client *api.Client, live liveHashes, fil
 		return out
 	}
 	out.Name = row.Name
-	// A file that declares nothing is reported, and reported as FINE. The row is
-	// still named and still compared — the folder is bound to it and a reader
-	// asking about drift deserves the answer — but Pending stays false below,
-	// because a file that says nothing can never say something the table does
-	// not.
+	out.Tags, out.TagsPending = tableTagStatus(ctx, client, tableTaggedFile(file), live.tagRecordOf(file.Path, file.TableID), row)
 	out.Warning = file.Warning
+	if file.Docs.Empty() {
+		out.Drift = driftNone
+		return out
+	}
 	recordedID, baseline, declared := live.docsSeen(file.Path)
 	if recordedID != file.TableID {
 		// A sidecar rebound to a different table: the recording describes another
@@ -879,7 +974,7 @@ func oneDocsStatus(ctx context.Context, client *api.Client, live liveHashes, fil
 	// current content here" — and is exactly what a modified .sql file means. A
 	// file never pushed from anywhere reads as pending, which is right: nothing
 	// has ever sent it.
-	out.Pending = !file.Docs.Empty() && declared != file.Docs.Fingerprint()
+	out.Pending = declared != file.Docs.Fingerprint()
 	return out
 }
 

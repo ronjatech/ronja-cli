@@ -88,6 +88,7 @@ type fakeAutomationInstance struct {
 	Requests []string
 
 	server *httptest.Server
+	hook   routeHook
 }
 
 // recordedAutomationUpdate is one PUT, with the row it was addressed to and the
@@ -115,7 +116,7 @@ func newFakeAutomationInstance(t *testing.T) *fakeAutomationInstance {
 		defer f.mu.Unlock()
 		f.rows[id].FeatureID = feature
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.server = httptest.NewServer(f.hook.wrap(f.serve))
 	t.Cleanup(f.server.Close)
 	return f
 }

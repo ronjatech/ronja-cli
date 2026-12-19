@@ -178,6 +178,8 @@ type publishResult struct {
 	// ManagedInGit is the workflow's `managedBy`, when a repository folder
 	// other than this one deploys it (managed_notice.go).
 	ManagedInGit []managedNotice `json:"managedInGit,omitempty"`
+	// Tags is set on a FIRST publish only: the folder's `tags` waited for it.
+	Tags *tagResult `json:"tags,omitempty"`
 }
 
 func runPublish(ctx context.Context, f *folder, opts publishOptions) (*publishResult, error) {
@@ -231,7 +233,9 @@ func runPublish(ctx context.Context, f *folder, opts publishOptions) (*publishRe
 		// in place, so its id — and its link — survive the publish.
 		result.URL = draft.URL
 		noteBaselineRefresh(f.Kind, refreshBaselineFromLive(ctx, client, f, draft.ID, anchorOnLive))
-		return result, nil
+		// The tags the pushes held back while only an admin could see it.
+		result.Tags = reconcileLiveTags(ctx, client, f, "", draft.ID, api.LifecycleLive)
+		return result, tagsNotAppliedIn([]fileTags{{wfdir.ManifestName, result.Tags}})
 	}
 
 	// The route is decided UP FRONT from the two facts that decide it
@@ -500,6 +504,7 @@ func noteBaselineRefresh(kind wfdir.Kind, err error) {
 
 func printPublishReport(r *publishResult) {
 	out := os.Stdout
+	defer printTagResult(out, r.Tags)
 	switch r.Outcome {
 	case outcomeSubmittedForReview:
 		fmt.Fprintf(out, "  Submitted for review — an admin must approve it.\n")

@@ -242,6 +242,11 @@ func writeDataAppClone(ctx context.Context, client *api.Client, resolved *config
 	if len(source.AllowedFolders) > 0 {
 		manifest.SetAllowedFolders(pulledFolderList(nil, source.AllowedFolders))
 	}
+	tags := clonedTags(ctx, client, api.TagTargetDataApp, app.IdentityID(), "data app "+app.IdentityID())
+	if len(tags) > 0 {
+		manifest.Tags = recordedNames(tags)
+		lock.SetTagsApplied(flagStack, wfdir.DataAppKind, "", app.IdentityID(), tags)
+	}
 	hooks.finishManifest(manifest)
 	hooks.appliedTitle(lock, source.Name)
 	if err := wfdir.SaveFolder(root, manifest, lock); err != nil {
@@ -254,6 +259,9 @@ func writeDataAppClone(ctx context.Context, client *api.Client, resolved *config
 	// the identity, for a clone — see alias.go).
 	baseline := baselineFromApp(hooks.codec, source, files)
 	baseline.SeenVersionID = anchor
+	if flagStack == "" {
+		baseline.SetTagsApplied(wfdir.DataAppKind, "", app.IdentityID(), tags)
+	}
 	state.Set(wfdir.BaselineKey{Key: key, Stack: flagStack}, baseline)
 	if err := wfdir.SaveState(root, state); err != nil {
 		return nil, "", err

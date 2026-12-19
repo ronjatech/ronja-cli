@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -21,9 +22,10 @@ type QueryInput struct {
 	SQL     string `json:"sql"`
 	MaxRows int    `json:"maxRows,omitempty"`
 	Format  string `json:"format"`
-	// Attach names the databases a join reads, alias → secret id (the hidden
-	// `--attach`).
+	// Attach names the databases a join reads, alias → secret id.
 	Attach map[string]string `json:"attach,omitempty"`
+	// Params are raw JSON for the reason DatabaseSQLInput.Params is.
+	Params []json.RawMessage `json:"params,omitempty"`
 }
 
 // QueryResult is the csv_meta envelope. A FAILED query comes back as HTTP 200

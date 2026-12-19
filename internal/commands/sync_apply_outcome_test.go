@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -203,6 +204,72 @@ func TestSettleUnitOutcomesLeavesAnInterruptedWriteOpen(t *testing.T) {
 	}
 }
 
+// A checks file the server did not answer for is not live with the SQL that
+// published beside it: under the folder's unknown checks_not_applied it gets
+// no outcome.
+func TestSettleUnitOutcomesLeavesAnUnansweredChecksFileOpen(t *testing.T) {
+	line := syncApplyFolderReport{Verdict: verdictUnknown, Reason: syncReasonChecksNotApplied,
+		Units: []syncApplyUnitReport{{Path: "orders.sql"}, {Path: "checks/orders.json"}}}
+	err := &checksNotAppliedError{msg: "checks not applied", cause: errors.New("timeout")}
+	settleUnitOutcomes(&line, wfdir.PipelineKind, nil, err)
+	if got := line.Units[0].Outcome; got != unitOutcomeApplied {
+		t.Errorf("orders.sql: outcome %q, want applied", got)
+	}
+	if got := line.Units[1].Outcome; got != "" {
+		t.Errorf("checks/orders.json: outcome %q, want none: its checks may have landed", got)
+	}
+}
+
+// A docs or checks file the push never reached because the run was
+// interrupted was not refused: it reads not attempted.
+func TestSettleUnitOutcomesMarksInterruptedDocsAndChecksNotAttempted(t *testing.T) {
+	out := &applyFolderOut{}
+	out.pipelinePushed(&pipelinePushResult{
+		Docs:   []pipelineDocsFileResult{{Path: "tables/orders.json", Outcome: docsOutcomeRefused, Error: interruptedMessage}},
+		Checks: []pipelineChecksResult{{Path: "checks/orders.json", Outcome: checksOutcomeRefused, Error: interruptedMessage}},
+	})
+	line := syncApplyFolderReport{Verdict: verdictUnknown, Reason: syncReasonInterrupted,
+		Units: []syncApplyUnitReport{{Path: "tables/orders.json"}, {Path: "checks/orders.json"}}}
+	settleUnitOutcomes(&line, wfdir.PipelineKind, out.outcomes, nil)
+	for _, u := range line.Units {
+		if u.Outcome != unitOutcomeNotAttempted {
+			t.Errorf("%s: outcome %q, want not_attempted", u.Path, u.Outcome)
+		}
+	}
+}
+
+// Checks that wait on their table's first build, or on a draft's review, are
+// not on the table: the file reads not_attempted with why, even when the
+// folder itself applied. A publish that later applies them wins.
+func TestChecksAppliedReadsAWaitingChecksFileNotAttempted(t *testing.T) {
+	out := &applyFolderOut{}
+	out.pipelinePushed(&pipelinePushResult{Checks: []pipelineChecksResult{
+		{Path: "checks/orders.json", Checks: []pipelineCheckResult{
+			{Name: "has rows", Outcome: checksOutcomeApplied},
+			{Name: "no nulls", Outcome: checksOutcomePendingPublish, Error: "the table has not been built yet"},
+		}},
+		{Path: "checks/refunds.json", Outcome: checksOutcomePendingPublish, Error: "the draft went to review"},
+		{Path: "checks/gl.json", Outcome: checksOutcomePendingPublish, Error: "the table is not published yet"},
+	}})
+	out.checksApplied([]pipelineChecksResult{
+		{Path: "checks/gl.json", Checks: []pipelineCheckResult{{Name: "balanced", Outcome: checksOutcomeApplied}}},
+	})
+	line := syncApplyFolderReport{Verdict: verdictApplied, Units: []syncApplyUnitReport{
+		{Path: "checks/orders.json"}, {Path: "checks/refunds.json"}, {Path: "checks/gl.json"},
+	}}
+	settleUnitOutcomes(&line, wfdir.PipelineKind, out.outcomes, nil)
+	want := map[string][2]string{
+		"checks/orders.json":  {unitOutcomeNotAttempted, `check "no nulls": the table has not been built yet`},
+		"checks/refunds.json": {unitOutcomeNotAttempted, "the draft went to review"},
+		"checks/gl.json":      {unitOutcomeApplied, ""},
+	}
+	for _, u := range line.Units {
+		if w := want[u.Path]; u.Outcome != w[0] || u.OutcomeDetail != w[1] {
+			t.Errorf("%s: %q (%q), want %q (%q)", u.Path, u.Outcome, u.OutcomeDetail, w[0], w[1])
+		}
+	}
+}
+
 // A pipeline folder that published part of itself, as the change-list job
 // deploys one: a table and a metric published, a table live already held, and
 // a table whose commit was refused. Each unit reports its own outcome under the
@@ -262,5 +329,79 @@ func TestSyncApplyReportsAPartlyPublishedPipelineFolder(t *testing.T) {
 		if got := unitByPath(t, line, path); got.Outcome != want {
 			t.Errorf("%s: outcome %q (%s), want %q", path, got.Outcome, got.OutcomeDetail, want)
 		}
+	}
+}
+
+// A real apply reports a pipeline folder's docs file as a unit of its own,
+// with its table and what the write did, as the preview lists it.
+func TestSyncApplyReportsADocsFileItWrote(t *testing.T) {
+	fx := pipelineIdempotenceFixture(t)
+	writeSidecar(t, fx.root, "fortnox_invoices", `{"description": "One row per Fortnox invoice line.", "columns": {"amount": "line total"}}`)
+
+	code, line, _, out := applyOnce(t, fx)
+	if code != syncExitClean {
+		t.Fatalf("apply: exit %d %+v\n%s", code, line, out)
+	}
+	u := unitByPath(t, line, "tables/fortnox_invoices.json")
+	if u.ID != "table-raw" || u.Action != string(applyActionUpdate) || u.Outcome != unitOutcomeApplied {
+		t.Fatalf("unit = %+v, want an update of table-raw, applied", u)
+	}
+}
+
+// A docs write the server refuses reads refused with the write's own reason,
+// not the folder's.
+func TestSyncApplyReportsADocsFileItRefused(t *testing.T) {
+	fx := pipelineIdempotenceFixture(t)
+	writeSidecar(t, fx.root, "fortnox_invoices", `{"description": "One row per Fortnox invoice line.", "columns": {"amount": "line total"}}`)
+	fx.pipeline.mu.Lock()
+	fx.pipeline.failDocsPut["table-raw"] = http.StatusForbidden
+	fx.pipeline.mu.Unlock()
+
+	code, line, _, out := applyOnce(t, fx)
+	if code == syncExitClean {
+		t.Fatalf("apply: exit %d %+v, want the refused write to fail it\n%s", code, line, out)
+	}
+	u := unitByPath(t, line, "tables/fortnox_invoices.json")
+	if u.Outcome != unitOutcomeRefused || u.OutcomeDetail == "" || u.OutcomeDetail == line.Detail {
+		t.Fatalf("unit = %+v, want refused with the write's own reason (folder: %q)", u, line.Detail)
+	}
+}
+
+// A checks file whose orphan the apply refuses to touch reads refused, while
+// the SQL beside it, which published, reads applied.
+func TestSyncApplyReportsAChecksFileThatDidNotApply(t *testing.T) {
+	f := newFakePipelineInstance(t)
+	signInPipeline(t, f)
+	seedFeature(f, "private")
+	f.AddTable(&api.Table{ID: "table-gl", Name: "gl_lines", FeatureID: "collection-1", Code: glSQL})
+	gammal := f.AddCheck("table-gl", api.TableCheck{Name: "Gammal", Expression: "true", Enabled: true})
+	tree, _ := checksApplyTree(t, f, "SELECT * FROM raw WHERE shipped", glSQL, oneCheck, gammal)
+
+	out, _ := runCLI(t, tree, "sync", "apply", "--stack", "prod", "--json")
+	line := applyFolderLine(t, applyReportOf(t, out), "sales")
+	if line.Reason != syncReasonChecksNotApplied {
+		t.Fatalf("line = %+v, want checks_not_applied", line)
+	}
+	if u := unitByPath(t, line, "checks/gl_lines.json"); u.ID != "table-gl" || u.Outcome != unitOutcomeRefused || !strings.Contains(u.OutcomeDetail, "Gammal") {
+		t.Errorf("checks unit = %+v, want refused naming the orphan", u)
+	}
+	if u := unitByPath(t, line, "orders.sql"); u.Outcome != unitOutcomeApplied {
+		t.Errorf("orders.sql = %+v, want applied: its SQL was published", u)
+	}
+}
+
+// A checks file whose every check landed reads applied.
+func TestSyncApplyReportsAChecksFileItApplied(t *testing.T) {
+	f := newFakePipelineInstance(t)
+	signInPipeline(t, f)
+	tree, _ := checksApplyTree(t, f, "SELECT * FROM raw WHERE shipped", glSQL, oneCheck)
+
+	out, err := runCLI(t, tree, "sync", "apply", "--stack", "prod", "--json")
+	line := applyFolderLine(t, applyReportOf(t, out), "sales")
+	if code := exitCodeOf(err); code != syncExitClean {
+		t.Fatalf("apply: exit %d %+v\n%s", code, line, out)
+	}
+	if u := unitByPath(t, line, "checks/gl_lines.json"); u.ID != "table-gl" || u.Action != string(applyActionUpdate) || u.Outcome != unitOutcomeApplied {
+		t.Errorf("checks unit = %+v, want an update of table-gl, applied", u)
 	}
 }

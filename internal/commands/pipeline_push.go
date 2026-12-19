@@ -68,7 +68,7 @@ const (
 // network and their diagnosis is entirely local), then the files in topological
 // order, and per file the drift guard before the first byte is written.
 func newPipelinePushCmd() *cobra.Command {
-	var force, forceVerifiedMetric, prune, retryTags bool
+	var force, forceVerifiedMetric, prune bool
 	cmd := &cobra.Command{
 		Use:   "push [paths...]",
 		Short: "Sync changed .sql files and metrics into your drafts and build them",
@@ -150,13 +150,16 @@ metric and a table cannot share a name inside one feature, and this command
 refuses a folder that claims one twice before it sends anything.
 
 A metric file may also list "tags": ["Finance", "Sales"]. Tags are not drafted:
-a push puts every listed name on the LIVE metric (re-adding one somebody
-removed in the web app), removes by id only the names this folder put there and
-the file no longer lists, never touches a tag added in the web app, and keeps a
-tag an admin renamed. No "tags" key leaves the metric's tags alone. A change the
-20-tag cap refuses is recorded and not re-sent until the file's tags change or
-you pass --retry-tags; any other tag failure is not recorded, fails the push,
-and is retried by the next one.
+a push puts every listed name on the LIVE metric, removes by id only the names
+this folder put there and the file no longer lists, never touches a tag added in
+the web app, and keeps a tag an admin renamed. A tag somebody removed in Ronja
+since the last push is left off and fails the push, naming the file: delete the
+name from the file, or run "ronja sync pull". No "tags" key leaves the metric's
+tags alone. A change that would leave more than 20 tags is not sent; it, and
+any other tag failure, fails the push and is tried again by the next one. A
+table file under tables/ lists a table's tags the same way. A table this folder
+builds keeps its tags in tables/<stem>.json beside <stem>.sql, a file holding
+only "tags": its description stays in the "-- @table" line.
 
 HEALTH CHECKS. A table's checks live in checks/<stem>.json, beside the .sql
 file that builds it:
@@ -216,7 +219,7 @@ Publishing is a separate step:
 				return err
 			}
 			result, err := runPipelinePush(cmd.Context(), f, args,
-				pipelinePushOptions{Force: force, ForceVerifiedMetric: forceVerifiedMetric, Prune: prune, RetryTags: retryTags})
+				pipelinePushOptions{Force: force, ForceVerifiedMetric: forceVerifiedMetric, Prune: prune})
 			// The report is emitted even on failure: a push that stopped part-way
 			// has already created tables and staged drafts, and "which ones" is
 			// the first thing anyone needs to know.
@@ -240,8 +243,6 @@ Publishing is a separate step:
 		"push even though a table's SQL, a metric's definition, or a health check this folder owns changed on the server since your last sync")
 	cmd.Flags().BoolVar(&prune, "prune", false,
 		"silence the health checks this folder created that its checks/ files no longer declare (the CLI never deletes a check)")
-	cmd.Flags().BoolVar(&retryTags, "retry-tags", false,
-		"re-send metric tags the 20-tag cap refused at an earlier push, even though the file's tags have not changed since")
 	cmd.Flags().BoolVar(&forceVerifiedMetric, "force-verified-metric", false,
 		"with --force, also overwrite a VERIFIED metric whose definition a colleague changed — discarding the admin's verification of what is there now")
 	return cmd
@@ -264,11 +265,6 @@ type pipelinePushOptions struct {
 	// Prune silences the health checks this folder owns that its checks/ files
 	// no longer declare. Without it such an orphan refuses that table's checks.
 	Prune bool
-	// RetryTags re-sends a metric's tags that the 20-tag cap refused at an
-	// earlier push (recorded in tagsRefused) even though the file's tag list has
-	// not changed since — once tags were removed in the web app to make room.
-	// Without it a recorded refusal is reported and not re-sent.
-	RetryTags bool
 	// NoCreate refuses every CREATE this push would make — a .sql file with no
 	// table behind it, a metric file with no metric — per file, before the
 	// request, and leaves every update alone.
@@ -419,6 +415,7 @@ type pipelineFileResult struct {
 
 // printPipelineDocsResult renders one docs sidecar's outcome.
 func printPipelineDocsResult(out *os.File, doc pipelineDocsFileResult) {
+	defer printTagResult(out, doc.Tags)
 	if doc.Outcome == docsOutcomeRefused {
 		fmt.Fprintf(out, "\n  %s — not documented\n", doc.Path)
 		for _, line := range strings.Split(strings.TrimRight(doc.Error, "\n"), "\n") {
@@ -430,7 +427,9 @@ func printPipelineDocsResult(out *os.File, doc pipelineDocsFileResult) {
 	if doc.Outcome == docsOutcomeNothing {
 		// No table line: nothing was read, because a file that declares nothing
 		// is answered before the network.
-		fmt.Fprintf(out, "    %s\n", doc.Warning)
+		if doc.Warning != "" {
+			fmt.Fprintf(out, "    %s\n", doc.Warning)
+		}
 		return
 	}
 	fmt.Fprintf(out, "    Table:  %s\n", doc.TableID)
@@ -450,7 +449,7 @@ func printPipelineDocsResult(out *os.File, doc pipelineDocsFileResult) {
 func printPipelineMetricResult(out *os.File, metric pipelineMetricFileResult) {
 	// The TAG half, last in the block whichever way it ends: it is independent of
 	// the recipe outcome, so it is said under every one of them.
-	defer printMetricTagResult(out, metric.Tags)
+	defer printTagResult(out, metric.Tags)
 	switch metric.Outcome {
 	case metricOutcomeRefused:
 		fmt.Fprintf(out, "\n  %s — not pushed\n", metric.Path)
@@ -716,6 +715,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		if rest, namedChecks, err = splitChecksArgs(f.Root, args, checksFiles); err != nil {
 			return nil, err
 		}
+		allSidecars := sidecars
 		sqlArgs, sidecars, metrics, err = splitFileKindArgs(f.Root, rest, sidecars, metrics)
 		if err != nil {
 			return nil, err
@@ -723,9 +723,12 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		if targets, err = resolveArgPaths(f.Root, sqlArgs, local); err != nil {
 			return nil, err
 		}
-		// Naming a .sql file names its checks too.
+		// Naming a .sql file names its checks and its tags file too.
 		named := map[string]bool{}
 		for _, file := range namedChecks {
+			named[file.Path] = true
+		}
+		for _, file := range sidecars {
 			named[file.Path] = true
 		}
 		for _, file := range checksFiles {
@@ -734,6 +737,11 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			}
 		}
 		checksFiles = namedChecks
+		for _, file := range allSidecars {
+			if !named[file.Path] && file.SQLPath != "" && slices.Contains(targets, file.SQLPath) {
+				sidecars = append(sidecars, file)
+			}
+		}
 	} else if opts.Pull {
 		// Every file, whatever the local baseline says: the pull just rewrote
 		// them, and each one's anchor is to be taken from its live row.
@@ -946,8 +954,11 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	// documented", and so a sidecar for a table an earlier file in this same push
 	// created is written against a row that now exists.
 	result.Docs = pushTableDocs(ctx, client, f, inst, sidecars, opts)
-	refusedDocs, settledDocs := 0, 0
+	refusedDocs, settledDocs, failedTags := 0, 0, 0
 	for _, doc := range result.Docs {
+		if doc.Tags.failed() {
+			failedTags++
+		}
 		switch doc.Outcome {
 		case docsOutcomeRefused:
 			refusedDocs++
@@ -957,7 +968,9 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			// that is the question UpToDate below is asking. Counting only the
 			// first would make a folder holding one placeholder sidecar report
 			// upToDate: false on every otherwise-clean run.
-			settledDocs++
+			if tagsSettled(doc.Tags) {
+				settledDocs++
+			}
 		}
 	}
 	// 7. The METRIC FILES — the numbers this folder defines. After the SQL for
@@ -971,9 +984,9 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 	// reading a table this same push created resolves through
 	// f.Binding.Tables, which the loop above has just filled in.
 	result.Metrics = pushMetricFiles(ctx, client, f, inst, resolveMetricSources(f, codec, metrics), opts)
-	refusedMetrics, settledMetrics, metricProseFailed, failedTags := 0, 0, 0, 0
+	refusedMetrics, settledMetrics, metricProseFailed := 0, 0, 0
 	for _, metric := range result.Metrics {
-		if metric.Tags != nil && metric.Tags.Outcome == tagOutcomeFailed {
+		if metric.Tags.failed() {
 			failedTags++
 		}
 		switch metric.Outcome {
@@ -986,7 +999,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 			// tags is not a settled metric: the organization moved, and `sync
 			// apply` reads upToDate to decide whether anything was deployed. Nor
 			// is one whose tag half FAILED: the change it asserts is not there.
-			if metric.Tags == nil || (metric.Tags.Outcome != tagOutcomeApplied && metric.Tags.Outcome != tagOutcomeFailed) {
+			if tagsSettled(metric.Tags) {
 				settledMetrics++
 			}
 		}
@@ -1037,10 +1050,15 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		problems = append(problems, fmt.Sprintf("%d metric(s) were staged and built, and are publishable, but their description did not land", metricProseFailed))
 	}
 	if failedTags > 0 {
-		// A problem, unlike a recorded tag refusal: nothing lasting was said, the
-		// tag change the file asserts is not on the metric, and a push that
-		// exited zero here would read as deployed to CI and to `sync apply`.
-		problems = append(problems, fmt.Sprintf("the tags of %d metric(s) could not be reconciled", failedTags))
+		// The tag change the file asserts is not on the resource, and a push
+		// that exited zero here would read as deployed to CI and to `sync apply`.
+		var paths []string
+		for _, tagged := range result.taggedFiles() {
+			if tagged.Tags.failed() {
+				paths = append(paths, tagged.Path)
+			}
+		}
+		problems = append(problems, fmt.Sprintf("the tags of %d file(s) could not be reconciled (%s)", failedTags, strings.Join(paths, ", ")))
 	}
 	if failedChecks > 0 {
 		problems = append(problems, fmt.Sprintf("%d of %d checks file(s) did not fully apply", failedChecks, len(result.Checks)))
@@ -1057,7 +1075,7 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		problems[0] = namedFailures(problems[0], result.landedNot())
 		result.folderLine = strings.Join(problems, ", and ") + tail
 	}
-	// Typed when the health checks and/or the metric tag halves are the ONLY
+	// Typed when the health checks and/or the files' tag halves are the ONLY
 	// problems, decided from the tally above and never from the error string,
 	// so `sync apply` can publish the folder's SQL past them (applyFolder).
 	// Never on a cancelled context: an interrupted pass marks what it did not
@@ -1070,11 +1088,11 @@ func runPipelinePush(ctx context.Context, f *folder, args []string, opts pipelin
 		case failedTags > 0 && failedChecks > 0 && len(problems) == 2:
 			// Tags AND checks, and nothing else: both advisory to the SQL, so
 			// typed as the tag leg carrying the checks leg.
-			return result, newTagsNotApplied(result.Error, result.Metrics, newChecksNotApplied(result.Error, result.Checks))
+			return result, newTagsNotApplied(result.Error, result.taggedFiles(), newChecksNotApplied(result.Error, result.Checks))
 		case failedTags > 0 && len(problems) == 1:
 			// The same on the tag half: it is not drafted, so a failed tag
 			// change never holds the folder's SQL publish hostage.
-			return result, newTagsNotApplied(result.Error, result.Metrics, nil)
+			return result, newTagsNotApplied(result.Error, result.taggedFiles(), nil)
 		case failedChecks > 0 && len(problems) == 1:
 			return result, newChecksNotApplied(result.Error, result.Checks)
 		}
@@ -2413,26 +2431,31 @@ func describeLineageDelta(added, removed []string) string {
 	return strings.Join(parts, ", ")
 }
 
+// taggedFiles is every file of the push that lists tags, with what the push
+// did about them.
+func (r *pipelinePushResult) taggedFiles() []fileTags {
+	var out []fileTags
+	for _, doc := range r.Docs {
+		out = append(out, fileTags{doc.Path, doc.Tags})
+	}
+	for _, metric := range r.Metrics {
+		out = append(out, fileTags{metric.Path, metric.Tags})
+	}
+	return out
+}
+
 func printPipelinePushReport(r *pipelinePushResult) {
 	out := os.Stdout
 	if r.UpToDate {
 		fmt.Fprintf(out, "  Up to date — every .sql file, docs sidecar, metric and health check in this folder matches your last sync.\n")
-		// A REFUSED tag half does not make a push "not up to date" — nothing
-		// changed, and counting it would have `sync apply` redeploy a folder for
-		// a refusal it cannot fix — but it must not vanish under the one line
-		// either. Said here, one line per metric, until the file or the server
-		// changes.
-		// Nor must a rename an admin made in the web app: it changes nothing
-		// here either, and the file is worth updating for it.
-		for _, metric := range r.Metrics {
-			if metric.Tags == nil {
+		// A rename an admin made in the web app changes nothing here, and the
+		// file is worth updating for it.
+		for _, tagged := range r.taggedFiles() {
+			if tagged.Tags == nil {
 				continue
 			}
-			if metric.Tags.Outcome == tagOutcomeRefused {
-				fmt.Fprintf(out, "  Tags NOT applied on %s — %s\n", metric.Path, metric.Tags.Reason)
-			}
-			for _, rename := range metric.Tags.Renamed {
-				fmt.Fprintf(out, "  Note: %s — renamed in the web app: %s — update the file\n", metric.Path, rename)
+			for _, rename := range tagged.Tags.Renamed {
+				fmt.Fprintf(out, "  Note: %s — renamed in the web app: %s — update the file\n", tagged.Path, rename)
 			}
 		}
 		return
@@ -2584,8 +2607,11 @@ func (r *pipelinePushResult) failedFiles() []failedFile {
 		}
 	}
 	for _, doc := range r.Docs {
-		if doc.Outcome == docsOutcomeRefused {
+		switch {
+		case doc.Outcome == docsOutcomeRefused:
 			out = append(out, failedFile{doc.Path, doc.Error})
+		case doc.Tags.failed():
+			out = append(out, failedFile{doc.Path, doc.Tags.Reason})
 		}
 	}
 	for _, metric := range r.Metrics {
@@ -2593,7 +2619,7 @@ func (r *pipelinePushResult) failedFiles() []failedFile {
 		case metric.Outcome == metricOutcomeRefused, metric.Outcome == metricOutcomeBuildFailed,
 			metric.Outcome == metricOutcomeDescriptionFailed:
 			out = append(out, failedFile{metric.Path, metric.Error})
-		case metric.Tags != nil && metric.Tags.Outcome == tagOutcomeFailed:
+		case metric.Tags.failed():
 			out = append(out, failedFile{metric.Path, metric.Tags.Reason})
 		}
 	}

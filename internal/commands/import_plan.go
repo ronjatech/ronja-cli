@@ -72,7 +72,11 @@ type importFolder struct {
 	automationBodies map[string]string
 	agents           map[string]*api.Agent // address → row
 	agentBodies      map[string]agentBody
-	access           *api.DataAppAccess
+	// tags are each automation's or Agent's tags (clonedTags), address →
+	// tags, read once at the fetch: a settle renders the folder again, and the
+	// file must list what the lock records.
+	tags   map[string][]wfdir.AppliedTag
+	access *api.DataAppAccess
 
 	FolderID string
 	// withdrawn: the folder's one row was refused a claim, and the folder was

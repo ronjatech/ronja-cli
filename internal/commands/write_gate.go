@@ -1034,8 +1034,8 @@ func automationRunEdges(files map[string]*automationFile) []runEdge {
 }
 
 // gateTableDocsSidecars is the rule over a pipeline folder's docs sidecars:
-// `tables/<alias>.json` writes its table's description and column prose, so the
-// table is a write target like any other — in the stack's own feature, a row
+// `tables/<alias>.json` writes its table's description, column prose and tags,
+// so the table is a write target like any other — in the stack's own feature, a row
 // this repository manages in the stack (an address dependency resolved it), or
 // bound IN THIS STACK by a write-capable data source ("write": true). A sidecar
 // that cannot be used as it stands (Problem), or declares nothing, writes
@@ -1048,7 +1048,7 @@ func gateTableDocsSidecars(ctx context.Context, client *api.Client, f *folder, s
 	auth := f.writeAuthorityOf()
 	var outside []gateOutside
 	for _, file := range sidecars {
-		if file.Problem != "" || file.TableID == "" || file.Docs.Empty() {
+		if file.Problem != "" || file.TableID == "" || (file.Docs.Empty() && file.Tags == nil) {
 			continue
 		}
 		id := file.TableID

@@ -130,6 +130,13 @@ type LockStack struct {
 	// ModuleID) and nothing else, and is dropped with HeadVersionID when the
 	// stack is rebound to a different row.
 	Title string `json:"title,omitempty"`
+	// TagsApplied is a workflow's or data app's `tags` record (LockMetric's
+	// field of the same name), taken against row TagsAppliedTo. The record
+	// names its own row because an older CLI rebinding the stack carries both
+	// keys forward unread: a record for another row than the stack's answers
+	// nothing.
+	TagsApplied   []AppliedTag `json:"tagsApplied,omitempty"`
+	TagsAppliedTo string       `json:"tagsAppliedTo,omitempty"`
 	// Tables is a PIPELINE folder's per-file state: the slash-separated relative
 	// path of each .sql file, the table it builds, and the fingerprint of that
 	// LIVE row as of the last moment this folder agreed with it.
@@ -337,6 +344,9 @@ type LockTableDocs struct {
 	// reported back, so such a sidecar would read as pending for ever and be
 	// re-sent on every push.
 	DeclaredSHA256 string `json:"declaredSHA256,omitempty"`
+	// TagsApplied is the file's `tags` record for TableID (LockMetric's field
+	// of the same name).
+	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
 
 	// unknown is this entry's forward-compatibility sidecar, for the reason
 	// LockTable's has one: it is an object in a COMMITTED file.
@@ -382,42 +392,26 @@ type LockMetric struct {
 	// metric whose commit re-fingerprints, noisy in governance too.
 	DeclaredSHA256 string `json:"declaredSHA256,omitempty"`
 
-	// TagsApplied is what this folder last applied to the metric through the
-	// file's `tags` key: one {id, name} per name the file asserted, taken from the
-	// server's answer.
+	// TagsApplied is what this folder last applied to the resource through the
+	// file's `tags` list: one {id, name} per name the list asserted, taken from
+	// the server's answer. Every kind's record has this shape and these rules.
 	//
-	// It is the TAG half's base, and it is independent of the three recipe
-	// fields above on purpose: the recipe setters (SetMetricSeen, called at
-	// eight moments by push, publish, discard and clone) carry it forward
-	// untouched, and only SetMetricTagsApplied writes it. It is reset with the
-	// rest of the entry on an id change, by the invariant above — tag ids
-	// recorded against one metric say nothing about another.
+	// It is independent of the recipe fields above: the recipe setters carry it
+	// forward untouched, and only SetTagsApplied writes it. It is reset with the
+	// rest of the entry on an id change, by the invariant above.
 	//
 	// Two things are read from it and both are why it holds IDS:
 	//
-	//   - REMOVALS. A name the file no longer lists is removed only if THIS
-	//     folder put it there, and by id — so a tag a colleague added in the web
-	//     app is never touched, and a tag renamed in the web app is still found.
-	//   - RENAMES. A recorded id still on the metric satisfies the file name it
-	//     was recorded under even after an admin renamed it, so a folder never
+	//   - REMOVALS. A name the list no longer holds is removed only if this
+	//     folder recorded it, and by id, so a tag renamed in the web app is
+	//     still found. A tag the list never named is never removed.
+	//   - RENAMES. A recorded id still on the resource satisfies the name it was
+	//     recorded under even after an admin renamed it, so a folder never
 	//     re-mints the old name beside the new one.
 	//
 	// ABSENT means "no record", never "nothing applied": a folder with no record
-	// reconciles ADDITIVELY ONLY, since it cannot tell its own tags from anybody
-	// else's.
+	// only adds.
 	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
-	// TagsRefused records a tag reconcile the server refused with its 20-tag
-	// cap (code tag_limit) — the one tag refusal recorded, because it answers the
-	// same way for every caller — against the fingerprint of the file's tag list
-	// at the time. A 403, a 404 from an instance without the route, a race or a
-	// 5xx is never recorded: each is about the caller or the deploy, not the
-	// file.
-	//
-	// It exists so a refusal is said once and not re-attempted on every push:
-	// while the file's tag list still hashes to FileTagsHash, the metric is not
-	// tag-pending, so `sync apply` cannot loop on it. Editing the file's tags, or
-	// `push --retry-tags`, tries again.
-	TagsRefused *TagsRefusal `json:"tagsRefused,omitempty"`
 	// Name is the metric's NAME as the live row held it the last moment this
 	// folder agreed with it — the applied half of the file's `"name"`, on
 	// LockTable.Name's rules exactly: empty is "no answer" and falls back to the
@@ -433,7 +427,7 @@ type LockMetric struct {
 	unknown unknownKeys
 }
 
-// AppliedTag is one tag a folder put on a metric: the tag's id, which survives
+// AppliedTag is one tag a folder put on a resource: the tag's id, which survives
 // a rename, and the name the FOLDER asserted it under.
 //
 // ⚠️ THE NAME IS THE FILE'S CLAIM, spelled as the server spells the tag it
@@ -448,17 +442,6 @@ type AppliedTag struct {
 	// unknown is this entry's forward-compatibility sidecar: it is an object in
 	// a COMMITTED file, so a key a newer CLI writes inside it has to survive an
 	// older one rewriting the file around it.
-	unknown unknownKeys
-}
-
-// TagsRefusal is a recorded tag refusal: the reason the server gave, and the
-// fingerprint (metricfile.TagsFingerprint) of the file's tag list it was given
-// for.
-type TagsRefusal struct {
-	FileTagsHash string `json:"fileTagsHash"`
-	Reason       string `json:"reason"`
-
-	// unknown is this entry's forward-compatibility sidecar, as AppliedTag's.
 	unknown unknownKeys
 }
 
@@ -545,6 +528,8 @@ type LockAutomation struct {
 	// Stem is LockTable.Stem for an automation: the filename a `moved` entry
 	// carried as the name baseline, empty for the current file's.
 	Stem string `json:"stem,omitempty"`
+	// TagsApplied is the file's `tags` record (LockMetric's field).
+	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
 
 	// unknown is this entry's forward-compatibility sidecar, for the reason
 	// LockTable's has one: it is an object in a COMMITTED file, so a key a newer
@@ -560,6 +545,8 @@ type LockAutomation struct {
 type LockAgent struct {
 	AgentID   string `json:"agentID"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
+	// TagsApplied is the file's `tags` record (LockMetric's field).
+	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
 
 	unknown unknownKeys
 }
@@ -573,7 +560,6 @@ var (
 	lockTableDocsKeys  = jsonFieldNames(reflect.TypeOf(LockTableDocs{}))
 	lockMetricKeys     = jsonFieldNames(reflect.TypeOf(LockMetric{}))
 	appliedTagKeys     = jsonFieldNames(reflect.TypeOf(AppliedTag{}))
-	tagsRefusalKeys    = jsonFieldNames(reflect.TypeOf(TagsRefusal{}))
 	lockChecksKeys     = jsonFieldNames(reflect.TypeOf(LockChecks{}))
 	lockCheckEntryKeys = jsonFieldNames(reflect.TypeOf(LockCheckEntry{}))
 	lockAutomationKeys = jsonFieldNames(reflect.TypeOf(LockAutomation{}))
@@ -679,6 +665,9 @@ func (m *LockMetric) UnmarshalJSON(data []byte) error {
 	}
 	*m = LockMetric(decoded)
 	m.unknown.capture(data, lockMetricKeys)
+	// A retired key: ignored when read and dropped at the next write, where any
+	// other unknown key is carried.
+	delete(m.unknown.values, RetiredTagsRefusedKey)
 	return nil
 }
 
@@ -706,24 +695,6 @@ func (a AppliedTag) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	return a.unknown.merge(body)
-}
-
-func (r *TagsRefusal) UnmarshalJSON(data []byte) error {
-	var decoded plainTagsRefusal
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	*r = TagsRefusal(decoded)
-	r.unknown.capture(data, tagsRefusalKeys)
-	return nil
-}
-
-func (r TagsRefusal) MarshalJSON() ([]byte, error) {
-	body, err := json.Marshal(plainTagsRefusal(r))
-	if err != nil {
-		return nil, err
-	}
-	return r.unknown.merge(body)
 }
 
 func (c *LockChecks) UnmarshalJSON(data []byte) error {
@@ -969,6 +940,7 @@ func (l *Lock) SetBinding(stack string, b Binding) {
 		// The applied title describes the row the stack pointed at, by the same
 		// invariant: one app's title is no baseline for another's.
 		entry.Title = ""
+		entry.TagsApplied, entry.TagsAppliedTo = nil, ""
 	}
 	entry.WorkflowID = b.WorkflowID
 	entry.DataAppID = b.DataAppID
@@ -1233,49 +1205,7 @@ func (l *Lock) SetMetricSeen(stack, path, metricID, live, declared string) {
 	l.Stacks[stack] = entry
 }
 
-// MetricTags reads one metric file's TAG half: the row it was recorded against,
-// what the folder last applied there, and a recorded refusal. An unrecorded
-// path — or a nil lock, a fresh clone's — answers nothing, which reconciles
-// additively and retries any refusal.
-//
-// The id is returned so the caller can apply LockMetric's invariant: a record
-// taken against another row says nothing about this one.
-func (l *Lock) MetricTags(stack, path string) (metricID string, applied []AppliedTag, refused *TagsRefusal) {
-	if l == nil {
-		return "", nil, nil
-	}
-	entry := l.Stacks[stack].Metrics[path]
-	return entry.MetricID, entry.TagsApplied, entry.TagsRefused
-}
-
-// SetMetricTagsApplied records what a tag reconcile left on the metric, and
-// NOTHING ELSE: the three recipe fields are left exactly as they are, because a
-// tag write says nothing about the definition — a tag-only push must never
-// disarm the drift guard or claim a recipe was pushed.
-//
-// A path recorded against a DIFFERENT row is reset first, by the invariant on
-// LockMetric; the recipe fields that reset drops described that other row, and
-// every caller has already stopped comparing against them.
-func (l *Lock) SetMetricTagsApplied(stack, path, metricID string, applied []AppliedTag) {
-	l.editMetric(stack, path, metricID, func(m *LockMetric) {
-		m.TagsApplied = append([]AppliedTag(nil), applied...)
-	})
-}
-
-// SetMetricTagsRefused records (or, with nil, clears) a tag refusal, on
-// SetMetricTagsApplied's rules: nothing else in the entry moves.
-func (l *Lock) SetMetricTagsRefused(stack, path, metricID string, refused *TagsRefusal) {
-	l.editMetric(stack, path, metricID, func(m *LockMetric) {
-		if refused == nil {
-			m.TagsRefused = nil
-			return
-		}
-		copied := *refused
-		m.TagsRefused = &copied
-	})
-}
-
-// editMetric is the read-edit-store the two tag setters share, with
+// editMetric is the read-edit-store the metric setters share, with
 // SetMetricSeen's two rules: an empty stack writes nothing (a legacy folder has
 // nowhere committed to put it), and a path rebound to a different row keeps
 // nothing.
@@ -1524,8 +1454,7 @@ func (l *Lock) MetricName(stack, path string) (metricID, name string) {
 }
 
 // SetMetricName records the live metric's name as the one this folder agrees
-// with, and NOTHING ELSE — the recipe and tag fields are left as they are, on
-// SetMetricTagsApplied's rule.
+// with, and NOTHING ELSE — the recipe and tag fields are left as they are.
 func (l *Lock) SetMetricName(stack, path, metricID, name string) {
 	l.editMetric(stack, path, metricID, func(m *LockMetric) { m.Name = name })
 }

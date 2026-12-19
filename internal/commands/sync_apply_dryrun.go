@@ -192,11 +192,17 @@ func compareMetricUnit(ctx context.Context, client *api.Client, store liveHashes
 		u.Detail = fmt.Sprintf("not compared: your draft of %s could not be read (%v)", u.ID, err)
 		return
 	}
+	liveRow, err := client.GetTable(ctx, u.ID)
 	if draft != nil {
 		u.Detail = fmt.Sprintf("a draft of %s is open, and apply's publish commits it", u.ID)
+		if err == nil {
+			tags, _ := metricTagStatus(ctx, client, store, file, liveRow)
+			withTagsChange(u, tags)
+		} else if file.File.Tags != nil {
+			withTagsChange(u, &tagStatus{State: tagStateUnread, Reason: err.Error()})
+		}
 		return
 	}
-	liveRow, err := client.GetTable(ctx, u.ID)
 	if err != nil || liveRow.Kind != api.TableKindMetric {
 		u.Detail = fmt.Sprintf("not compared: %s could not be read as a metric", u.ID)
 		return
@@ -209,33 +215,36 @@ func compareMetricUnit(ctx context.Context, client *api.Client, store liveHashes
 		refuseUnit(u, syncReasonNotDeployed, "the live definition changed since this folder last applied it, and apply refuses to overwrite it")
 		return
 	}
-	tags, tagsPending := metricTagStatus(ctx, client, store, file, liveRow)
-	if tags != nil && tags.State == tagStateUnread {
-		u.Detail = "not compared: its tags could not be read (" + tags.Reason + ")"
-		return
-	}
-	if metricHeld(file, declared, metricNeedsRename(file, liveRow, nil), nil, liveRow, true) && !tagsPending {
+	if metricHeld(file, declared, metricNeedsRename(file, liveRow, nil), nil, liveRow, true) {
 		u.Action, u.Detail = string(applyActionUnchanged), "the live metric already holds this file"
-		return
+	} else {
+		u.Detail = "the live metric differs from this file"
 	}
-	u.Detail = "the live metric differs from this file"
+	tags, _ := metricTagStatus(ctx, client, store, file, liveRow)
+	withTagsChange(u, tags)
 }
 
 // docsUnits is one unit per docs file (tables/<alias>.json), answered on
 // pushOneTableDocs' terms.
 func docsUnits(ctx context.Context, client *api.Client, f *folder, store liveHashes) []syncApplyUnitReport {
-	files, err := readTableDocsSidecars(f.Root)
-	if err != nil {
-		return nil
-	}
-	var out []syncApplyUnitReport
-	for _, file := range resolveTableDocsSidecars(f, files) {
-		u := syncApplyUnitReport{Path: file.Path, ID: file.TableID, Action: string(applyActionUpdate)}
+	units, files := listDocsUnits(f)
+	for i, file := range files {
+		u := &units[i]
 		switch {
 		case file.Problem != "":
-			refuseUnit(&u, syncReasonNotDeployed, file.Problem)
+			// listDocsUnits refused it.
+		case file.TableID == "":
+			// A tags file whose table the push creates: every tag is an add.
+			tags, _ := tagStatusOf(ctx, client, tableTaggedFile(file), tagRecord{}, false)
+			withTagsChange(u, tags)
 		case file.Docs.Empty():
 			u.Action, u.Detail = string(applyActionUnchanged), "declares nothing, so nothing is sent"
+			var row *api.Table
+			if file.Tags != nil {
+				row, _ = client.GetTable(ctx, file.TableID)
+			}
+			tags, _ := tableTagStatus(ctx, client, tableTaggedFile(file), store.tagRecordOf(file.Path, file.TableID), row)
+			withTagsChange(u, tags)
 		default:
 			row, err := client.GetTable(ctx, file.TableID)
 			switch {
@@ -248,49 +257,85 @@ func docsUnits(ctx context.Context, client *api.Client, f *folder, store liveHas
 			default:
 				u.Detail = "the table's documentation differs from this file"
 			}
+			tags, _ := tableTagStatus(ctx, client, tableTaggedFile(file), store.tagRecordOf(file.Path, file.TableID), row)
+			withTagsChange(u, tags)
 		}
-		out = append(out, u)
 	}
-	return out
+	return units
+}
+
+// listDocsUnits is the units of a folder's docs files before any comparison
+// with live, the one listing a dry run and a real apply share; files is
+// parallel to units.
+func listDocsUnits(f *folder) (units []syncApplyUnitReport, files []tableDocsSidecar) {
+	read, err := readTableDocsSidecars(f.Root)
+	if err != nil {
+		return nil, nil
+	}
+	files = resolveTableDocsSidecars(f, read)
+	units = make([]syncApplyUnitReport, len(files))
+	for i, file := range files {
+		units[i] = syncApplyUnitReport{Path: file.Path, ID: file.TableID, Action: string(applyActionUpdate)}
+		switch {
+		case file.Problem != "":
+			refuseUnit(&units[i], syncReasonNotDeployed, file.Problem)
+		case file.TableID == "":
+			units[i].Detail = file.SQLPath + " has no table yet, so its tags wait for it"
+		}
+	}
+	return units, files
 }
 
 // checksUnits is one unit per checks file (checks/<stem>.json) — and per one
 // the folder no longer holds — answered on applyTableChecks' terms.
 func checksUnits(ctx context.Context, client *api.Client, f *folder, store liveHashes, local map[string]string) []syncApplyUnitReport {
-	files, err := readChecksFiles(f.Root, local)
-	if err != nil {
-		return nil
+	units, files := listChecksUnits(f, store, local)
+	for i, file := range files {
+		u := &units[i]
+		if file.Deleted || file.Problem != "" || u.ID == "" {
+			continue
+		}
+		rows, err := client.ListTableChecks(ctx, u.ID)
+		if err != nil {
+			u.Detail = fmt.Sprintf("not compared: the checks on %s could not be read (%v)", u.ID, err)
+			continue
+		}
+		plan := planTableChecks(file.File.Checks, rows, managedChecksOf(store, file.Path, u.ID), checksClaim{})
+		if checksPlanWritesNothing(file.File.Checks, plan) {
+			u.Action, u.Detail = string(applyActionUnchanged), "the table's checks already say what this file says"
+		} else {
+			u.Detail = "the table's checks differ from this file"
+		}
 	}
-	var out []syncApplyUnitReport
-	for _, file := range withDeletedChecksFiles(files, store) {
+	return units
+}
+
+// listChecksUnits is the units of a folder's checks files, a removed one
+// included, before any comparison with live: the one listing a dry run and a
+// real apply share; files is parallel to units.
+func listChecksUnits(f *folder, store liveHashes, local map[string]string) (units []syncApplyUnitReport, files []pipelineChecksFile) {
+	read, err := readChecksFiles(f.Root, local)
+	if err != nil {
+		return nil, nil
+	}
+	files = withDeletedChecksFiles(read, store)
+	units = make([]syncApplyUnitReport, len(files))
+	for i, file := range files {
 		tableID := file.TableID
 		if !file.Deleted {
 			tableID = f.Binding.Tables[file.SQLPath]
 		}
-		u := syncApplyUnitReport{Path: file.Path, ID: tableID, Action: string(applyActionUpdate)}
+		units[i] = syncApplyUnitReport{Path: file.Path, ID: tableID, Action: string(applyActionUpdate)}
 		switch {
 		case file.Deleted:
-			u.Detail = "gone from this folder, so apply looks for the checks it created"
+			units[i].Detail = "gone from this folder, so apply looks for the checks it created"
 		case file.Problem != "":
-			refuseUnit(&u, syncReasonChecksNotApplied, file.Problem)
+			refuseUnit(&units[i], syncReasonChecksNotApplied, file.Problem)
 		case tableID == "":
-			u.Detail = fmt.Sprintf("%s has no table yet, so its checks wait for it", file.SQLPath)
-		default:
-			rows, err := client.ListTableChecks(ctx, tableID)
-			if err != nil {
-				u.Detail = fmt.Sprintf("not compared: the checks on %s could not be read (%v)", tableID, err)
-				break
-			}
-			plan := planTableChecks(file.File.Checks, rows, managedChecksOf(store, file.Path, tableID), checksClaim{})
-			if checksPlanWritesNothing(file.File.Checks, plan) {
-				u.Action, u.Detail = string(applyActionUnchanged), "the table's checks already say what this file says"
-			} else {
-				u.Detail = "the table's checks differ from this file"
-			}
+			units[i].Detail = fmt.Sprintf("%s has no table yet, so its checks wait for it", file.SQLPath)
 		}
-		out = append(out, u)
 	}
-	return out
+	return units, files
 }
 
 // compareAutomationUnits makes the comparison for an automation folder's units,
@@ -304,6 +349,15 @@ func compareAutomationUnits(ctx context.Context, plan *plannedFolder) {
 	rows, listErr := plan.automationRows(ctx)
 	for i := range line.Units {
 		u := &line.Units[i]
+		if u.Action != string(applyActionUpdate) && u.Action != string(applyActionCreate) {
+			continue
+		}
+		if file, err := parseAutomationFile(u.Path, files[u.Path]); err == nil {
+			if err := refuseTagsWithNoStack(f, map[string]*automationFile{u.Path: file}); err != nil {
+				refuseUnit(u, syncReasonNotDeployed, err.Error())
+				continue
+			}
+		}
 		if u.Action != string(applyActionUpdate) {
 			continue
 		}
@@ -323,6 +377,10 @@ func compareAutomationUnits(ctx context.Context, plan *plannedFolder) {
 			u.Action, u.Detail = string(applyActionUnchanged), "the live automation already holds this file"
 		default:
 			u.Detail = "the live automation differs from this file"
+		}
+		if file, err := parseAutomationFile(u.Path, files[u.Path]); err == nil {
+			tags, _ := tagStatusOf(ctx, f.client(), automationTaggedFile(u.Path, file, u.ID), f.tagRecordOf(u.Path, u.ID), true)
+			withTagsChange(u, tags)
 		}
 		keepPriorDetail(u, prior)
 	}
@@ -373,7 +431,7 @@ func compareAgentUnits(ctx context.Context, plan *plannedFolder) {
 			refuseUnit(u, syncReasonNotDeployed, refusal)
 			continue
 		}
-		row, rerr := client.GetAgent(ctx, u.ID)
+		row, rerr := plan.agentRow(ctx, u.ID)
 		if rerr != nil {
 			u.Detail = fmt.Sprintf("not compared: Agent %s could not be read (%v)", u.ID, rerr)
 			keepPriorDetail(u, prior)
@@ -387,9 +445,11 @@ func compareAgentUnits(ctx context.Context, plan *plannedFolder) {
 			changed = append(changed, "references")
 		}
 		_, seen := f.Lock.AgentSeen(f.Stack, u.Path)
+		tags, _ := tagStatusOf(ctx, client, agentTaggedFile(u.Path, file, u.ID), f.tagRecordOf(u.Path, u.ID), true)
 		switch {
 		case len(changed) == 0:
 			u.Action, u.Detail = string(applyActionUnchanged), "the live Agent already holds this file"
+			withTagsChange(u, tags)
 		case seen == "":
 			refuseUnit(u, syncReasonNoDriftAnchor, fmt.Sprintf("no drift anchor for Agent %s, and it differs from the file in %s: `ronja sync pull`, or bring the files in line with it", u.ID, strings.Join(changed, ", ")))
 			continue
@@ -408,6 +468,7 @@ func compareAgentUnits(ctx context.Context, plan *plannedFolder) {
 			continue
 		default:
 			u.Detail = "the live Agent differs from this file in " + strings.Join(changed, ", ")
+			withTagsChange(u, tags)
 		}
 		keepPriorDetail(u, prior)
 	}

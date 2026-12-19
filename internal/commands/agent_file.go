@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/ronjatech/ronja-cli/internal/markers"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
@@ -38,6 +39,8 @@ type agentFile struct {
 	References         *[]agentFileRef `json:"references,omitempty"`
 	// AllowedFolders is the Agent's Folder list, as an automation file's.
 	AllowedFolders *[]folderEntry `json:"allowedFolders,omitempty"`
+	// Tags is the Agent's `tags` list, as an automation file's.
+	Tags taglist.List `json:"tags,omitzero"`
 
 	// outputSchemaSet is a declared outputSchema, `null` (no contract) included.
 	outputSchemaSet bool
@@ -83,7 +86,7 @@ var (
 )
 
 var agentFileKeys = []string{"name", "description", "icon", "modelTier", "effort", "approvedTools",
-	"approvedToolGroups", "inputKinds", "outputSchema", "concurrency", "references", "allowedFolders"}
+	"approvedToolGroups", "inputKinds", "outputSchema", "concurrency", "references", "allowedFolders", "tags"}
 
 // agentPromptPath is the prompt file beside a settings file.
 func agentPromptPath(settings string) string {
@@ -156,7 +159,7 @@ func parseAgentFile(p, body string, prompt *string) (*agentFile, error) {
 			}
 		}
 	}
-	if err := wfdir.CheckFolderList(file.AllowedFolders, wfdir.AutomationFolderRoles); err != nil {
+	if err := wfdir.CheckFolderList(file.AllowedFolders); err != nil {
 		return nil, err
 	}
 	if prompt == nil {

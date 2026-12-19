@@ -135,6 +135,8 @@ type appPushOptions struct {
 	LiveFirst bool
 	// Apply is pushOptions.Apply for a data app.
 	Apply bool
+	// Pull is pushOptions.Pull for a data app.
+	Pull bool
 	// TakeOver replaces a version another person published since this folder
 	// last synced. It implies Force.
 	TakeOver bool
@@ -194,6 +196,11 @@ type appPushResult struct {
 	// set did not compile. A finding about a file this push then deleted is
 	// dropped on its own.
 	Warnings []api.CompileDiagnostic `json:"warnings,omitempty"`
+	// Tags is what this push did about the manifest's `tags`, nil with no key.
+	// Written on the live app, never drafted.
+	Tags *tagResult `json:"tags,omitempty"`
+	// live is the live app the push found, empty when it created one.
+	live boundRow
 	// CompileCheck is set only when the closing validate did not ANSWER — an
 	// outage, a 429, a 5xx. It is what separates the two ways Compiles can be
 	// nil, and without it a machine reader could not tell "nobody asked" from
@@ -328,7 +335,19 @@ func runAppPush(ctx context.Context, f *folder, opts appPushOptions) (*appPushRe
 	if adoptedOnCreate(err) {
 		// See runPush: the create adopted the row that won this address, and the
 		// push runs once more as the update it now is.
-		return runAppPushOnce(ctx, f, opts)
+		result, err = runAppPushOnce(ctx, f, opts)
+	}
+	// See runPush.
+	if err == nil && result != nil {
+		if opts.Pull {
+			if !tagsWait(result.live.id, result.live.lifecycle) {
+				recordHeldTags(ctx, f.client(), manifestTaggedFile(f, result.live.id), f.tagRecordOf(wfdir.ManifestName, result.live.id))
+			}
+			return result, nil
+		}
+		result.Tags = reconcileLiveTags(ctx, f.client(), f, "ronja app publish",
+			result.live.id, result.live.lifecycle)
+		err = tagsNotAppliedIn([]fileTags{{wfdir.ManifestName, result.Tags}})
 	}
 	return result, err
 }
@@ -370,6 +389,9 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	existing, err := inspectAppTarget(ctx, client, f)
 	if err != nil {
 		return nil, err
+	}
+	if row := existing.App; row != nil {
+		result.live = boundRow{row.ID, row.Lifecycle}
 	}
 	if err := appEntrypointRefusal(f, existing.App); err != nil {
 		return nil, err
@@ -1512,6 +1534,7 @@ func stoppedPartWay(r *appPushResult) bool {
 
 func printAppPushReport(r *appPushResult) {
 	out := os.Stdout
+	defer printTagResult(out, r.Tags)
 
 	if r.UpToDate && !stoppedPartWay(r) && len(r.Pushed) == 0 && len(r.Deleted) == 0 {
 		fmt.Fprintf(out, "  Up to date — the draft %s already holds this folder.\n", r.DraftID)

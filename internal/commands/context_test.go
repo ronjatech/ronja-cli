@@ -651,3 +651,17 @@ func TestContextRenewalHintsNameTheStoredProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestContextShowsTheScriptExample(t *testing.T) {
+	f := newFakeInstance(t)
+	signIn(t, f)
+
+	out, err := runCLI(t, t.TempDir(), "context", "--no-docs")
+	if err != nil {
+		t.Fatalf("context: %v", err)
+	}
+	creds := out[strings.Index(out, "## Use your credentials"):]
+	if !strings.Contains(creds, "\n    ronja script probe.py --param month=2026-10\n") {
+		t.Errorf("the credentials examples do not show ronja script:\n%s", creds)
+	}
+}

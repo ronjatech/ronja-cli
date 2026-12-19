@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,8 +20,8 @@ import (
 //
 // What is under test is the one predicate push and status share, and the four
 // promises it keeps: a tag the web app added is never touched, a tag the web app
-// RENAMED is followed by id rather than reverted or re-minted, a tag the web app
-// REMOVED is put back (the folder asserts its names), and a tag-only edit never
+// RENAMED is followed by id rather than reverted or re-minted, a recorded tag the
+// web app REMOVED is drift and never put back, and a tag-only edit never
 // becomes a draft.
 
 // --- the fake -----------------------------------------------------------------
@@ -408,14 +409,14 @@ func statusTagged(t *testing.T, root string) map[string]any {
 	return decodeJSON(t, out)["remote"].(map[string]any)["metrics"].([]any)[0].(map[string]any)
 }
 
-func lockTagsOf(t *testing.T, root string) ([]wfdir.AppliedTag, *wfdir.TagsRefusal) {
+func lockTagsOf(t *testing.T, root string) []wfdir.AppliedTag {
 	t.Helper()
 	lock, err := wfdir.LoadLock(root)
 	if err != nil {
 		t.Fatalf("load lock: %v", err)
 	}
-	_, applied, refused := lock.MetricTags("dev", taggedPath)
-	return applied, refused
+	id, _, _ := lock.MetricSeen("dev", taggedPath)
+	return lock.TagsApplied("dev", wfdir.PipelineKind, taggedPath, id)
 }
 
 func appliedNames(applied []wfdir.AppliedTag) string {
@@ -467,7 +468,7 @@ func TestMetricTagsCreateWithTags(t *testing.T) {
 	if fmt.Sprint(tags["created"]) != "[Sales]" {
 		t.Errorf("created = %v — a name new to the catalog must be said, so a typo is seen", tags["created"])
 	}
-	applied, _ := lockTagsOf(t, root)
+	applied := lockTagsOf(t, root)
 	if appliedNames(applied) != "Finance,Sales" || applied[0].ID == "" {
 		t.Errorf("tagsApplied = %+v", applied)
 	}
@@ -541,7 +542,7 @@ func TestMetricTagsCaseFoldsLikeTheServer(t *testing.T) {
 	if len(f.tagPatches()) != patches {
 		t.Errorf("a second push PATCHed a satisfied name: %+v", f.tagPatches())
 	}
-	applied, _ := lockTagsOf(t, root)
+	applied := lockTagsOf(t, root)
 	if len(applied) != 1 || applied[0].ID != "tag-fin" || applied[0].Name != "Finance" {
 		t.Errorf("tagsApplied = %+v, want the server's spelling against its id", applied)
 	}
@@ -574,10 +575,10 @@ func TestMetricTagsNeverTouchAWebAppTag(t *testing.T) {
 	}
 }
 
-// TestMetricTagsFolderWinsOverAWebAppRemoval: the folder ASSERTS its names, so
-// a colleague removing one in the web app makes the folder pending, and the
-// next push puts it back (Adam's decision, 2026-09-28).
-func TestMetricTagsFolderWinsOverAWebAppRemoval(t *testing.T) {
+// TestMetricTagsAWebAppRemovalIsDrift: a colleague removing a recorded name in
+// the web app is a change made in Ronja (Adam's decision, 2026-12-15): status
+// reads it drifted, and a push sends the file's other changes, never the name.
+func TestMetricTagsAWebAppRemovalIsDrift(t *testing.T) {
 	f := newFakePipelineInstance(t)
 	signInPipeline(t, f)
 	root := seedTaggedStack(t, f, `["Finance","Sales"]`)
@@ -586,15 +587,19 @@ func TestMetricTagsFolderWinsOverAWebAppRemoval(t *testing.T) {
 	f.UntagInWebApp(id, "Sales")
 
 	entry := statusTagged(t, root)
-	if entry["tagsPending"] != true {
-		t.Fatalf("a removed folder tag did not make the folder pending: %v", entry)
+	if tags, _ := entry["tags"].(map[string]any); tags["state"] != tagStateDrifted || fmt.Sprint(tags["drifted"]) != "[Sales]" {
+		t.Fatalf("a removed folder tag did not read as drift: %v", entry)
 	}
-	pushTagged(t, root)
-	if got := strings.Join(f.TagNamesOn(id), ","); got != "Finance,Sales" {
-		t.Errorf("tags = %s — the folder's name was not re-added", got)
+	setTags(t, root, `["Finance","Sales","Ops"]`)
+	out, stderr, err := runPipelineCLI(t, root, "pipeline", "push", "--json")
+	if err == nil || !strings.Contains(err.Error(), taggedPath) {
+		t.Fatalf("the push did not fail naming the file: %v\n%s\n%s", err, out, stderr)
+	}
+	if got := strings.Join(f.TagNamesOn(id), ","); got != "Finance,Ops" {
+		t.Errorf("tags = %s, want the file's other change sent and the removed name left off", got)
 	}
 	last := lastTagPatch(t, f)
-	if fmt.Sprint(last.Add) != "[Sales]" || len(last.RemoveIDs) != 0 {
+	if fmt.Sprint(last.Add) != "[Ops]" || len(last.RemoveIDs) != 0 {
 		t.Errorf("patch = %+v", last)
 	}
 }
@@ -762,10 +767,6 @@ func TestMetricTagsNeverPatchABoundPlainTable(t *testing.T) {
 	}
 }
 
-// TestMetricTagsOlderServerIsRefusedOnceNotLooped: an instance with no tag
-// route. The tag half is refused with a sentence naming the cause, the recipe
-// half is unaffected, the refusal is recorded — and the metric is then NOT
-// pending, so `sync apply` does not re-send the doomed request on every run,
 // TestMetricTagsOlderServerIsFailedAndRetried: an instance with no tag route (a
 // 404) is a fact about the DEPLOY, not about the file — recording it in the
 // committed lock would stop every colleague's push, and this one's after the
@@ -786,16 +787,13 @@ func TestMetricTagsOlderServerIsFailedAndRetried(t *testing.T) {
 	if want := "this organization's Ronja doesn't have tag support yet — push again after it's updated"; tags["outcome"] != "failed" || !strings.Contains(fmt.Sprint(tags["reason"]), want) {
 		t.Errorf("tag outcome = %v, want failed saying %q", tags, want)
 	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Fatalf("an older server was recorded as a refusal: %+v", refused)
-	}
 	if st, _ := statusTagged(t, root)["tags"].(map[string]any); st["state"] != "unread" {
 		t.Errorf("status tags = %v, want unread for an instance with no tag route", st)
 	}
 	before := f.requestsMatching("/api/v2/tag/")
 	pushTaggedFailing(t, root)
 	if f.requestsMatching("/api/v2/tag/") == before {
-		t.Error("the next push did not try again without --retry-tags")
+		t.Error("the next push did not try again")
 	}
 	// Once the server can answer, a plain push lands.
 	f.tagState.noTagRoute = false
@@ -826,7 +824,7 @@ func TestMetricTagsSurviveAFailedPublishAndADiscard(t *testing.T) {
 	if _, stderr, err := runPipelineCLI(t, root, "pipeline", "discard", "--yes", "--json"); err != nil {
 		t.Fatalf("discard: %v\n%s", err, stderr)
 	}
-	applied, _ := lockTagsOf(t, root)
+	applied := lockTagsOf(t, root)
 	if appliedNames(applied) != "Finance" {
 		t.Fatalf("the tag record did not survive publish/discard: %+v", applied)
 	}
@@ -878,9 +876,9 @@ func TestMetricTagsOnALegacyFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, applied, _ := lock.MetricTags("dev", "metrics/average_order.json")
-	if id != "table-aov" || appliedNames(applied) != "Finance,Sales" {
-		t.Fatalf("naming the stack did not carry the tag record: %q %+v", id, applied)
+	applied := lock.TagsApplied("dev", wfdir.PipelineKind, "metrics/average_order.json", "table-aov")
+	if appliedNames(applied) != "Finance,Sales" {
+		t.Fatalf("naming the stack did not carry the tag record: %+v", applied)
 	}
 	// And the carried record is what makes a removal work there.
 	if err := wfdir.WriteFile(root, "metrics/average_order.json",
@@ -933,9 +931,6 @@ func TestMetricTagsTransientFailureIsFailedNotRefused(t *testing.T) {
 	if payload["upToDate"] == true {
 		t.Error("a push whose tag half failed reported upToDate")
 	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Errorf("a transient failure was recorded as a refusal: %+v", refused)
-	}
 	if entry := statusTagged(t, root); entry["tagsPending"] != true {
 		t.Errorf("an unapplied tag change is no longer pending: %v", entry)
 	}
@@ -978,9 +973,6 @@ func TestMetricTagsScopeDeniedIsFailedNotRefused(t *testing.T) {
 	if want := "this token's scope doesn't allow write on tags — use a token with data:write"; !strings.Contains(fmt.Sprint(tags["reason"]), want) {
 		t.Errorf("reason = %v, want it to say %q", tags["reason"], want)
 	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Errorf("a scope denial was recorded as a refusal: %+v", refused)
-	}
 
 	f.tags().denyScope[http.MethodGet] = true
 	entry := statusTagged(t, root)
@@ -1011,18 +1003,12 @@ func TestMetricTagsCallerRefusalsAreFailed(t *testing.T) {
 	if tags := tagOutcomeOf(t, metric); tags["outcome"] != "failed" || !strings.Contains(fmt.Sprint(tags["reason"]), "your role can't change tags") {
 		t.Errorf("tag outcome = %v, want failed: your role can't change tags", tags)
 	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Errorf("a role 403 was recorded: %+v", refused)
-	}
 
 	delete(f.tags().failPatch, id)
 	f.tags().failGet[id] = http.StatusForbidden
 	_, metric, _ = pushTaggedFailing(t, root)
 	if tags := tagOutcomeOf(t, metric); tags["outcome"] != "failed" || !strings.Contains(fmt.Sprint(tags["reason"]), "you can't see this metric") {
 		t.Errorf("tag outcome = %v, want failed: you can't see this metric", tags)
-	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Errorf("a visibility 403 was recorded: %+v", refused)
 	}
 }
 
@@ -1042,49 +1028,10 @@ func TestMetricTagsRaceNotFoundIsFailed(t *testing.T) {
 	if tags := tagOutcomeOf(t, metric); tags["outcome"] != "failed" {
 		t.Errorf("tag outcome = %v, want failed", tags)
 	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Fatalf("a race 400 was recorded: %+v", refused)
-	}
 	delete(f.tags().failPatch, id)
 	pushTagged(t, root)
 	if got := strings.Join(f.TagNamesOn(id), ","); got != "Finance,Sales" {
 		t.Errorf("the next push did not retry: %s", got)
-	}
-}
-
-// TestMetricTagsCapRefusalIsRecordedAndSaidOnce: the web app filled the metric
-// to 19 tags, and the file adds two more. The server refuses the final set of
-// 21 — a refusal that answers the same way until something changes, so it is
-// recorded, reported, and not re-sent on the next push.
-func TestMetricTagsCapRefusalIsRecordedAndSaidOnce(t *testing.T) {
-	f := newFakePipelineInstance(t)
-	signInPipeline(t, f)
-	root := seedTaggedStack(t, f, "")
-	pushTagged(t, root)
-	id := metricIDOf(t, root)
-	for i := range 19 {
-		f.TagInWebApp(id, fmt.Sprintf("web-%02d", i))
-	}
-	setTags(t, root, `["Finance","Sales"]`)
-
-	_, metric := pushTagged(t, root)
-	tags := tagOutcomeOf(t, metric)
-	if tags["outcome"] != "refused" || !strings.Contains(fmt.Sprint(tags["reason"]), "at most 20 tags") {
-		t.Errorf("tag outcome = %v", tags)
-	}
-	if _, refused := lockTagsOf(t, root); refused == nil {
-		t.Fatal("the cap refusal was not recorded")
-	}
-	if n := len(f.TagNamesOn(id)); n != 19 {
-		t.Errorf("a refused PATCH moved the metric: %d tags", n)
-	}
-	before := len(f.tagPatches())
-	_, metric = pushTagged(t, root)
-	if len(f.tagPatches()) != before {
-		t.Error("a recorded cap refusal was re-sent with the file unchanged")
-	}
-	if tags := tagOutcomeOf(t, metric); tags["outcome"] != "refused" {
-		t.Errorf("the recorded refusal was not said: %v", tags)
 	}
 }
 
@@ -1118,10 +1065,7 @@ func TestMetricTagsOverlapRaceReplansOnce(t *testing.T) {
 	if got := strings.Join(f.TagNamesOn(id), ","); got != "Board,Ops" {
 		t.Errorf("tags = %s", got)
 	}
-	applied, refused := lockTagsOf(t, root)
-	if refused != nil {
-		t.Errorf("a race that re-planned was recorded as a refusal: %+v", refused)
-	}
+	applied := lockTagsOf(t, root)
 	if appliedNames(applied) != "Board,Ops" || !slices.ContainsFunc(applied, func(a wfdir.AppliedTag) bool { return a.ID == finID }) {
 		t.Errorf("tagsApplied = %+v, want Board recorded against the renamed id %s", applied, finID)
 	}
@@ -1146,9 +1090,6 @@ func TestMetricTagsSecondOverlapIsFailed(t *testing.T) {
 	}
 	if tags := tagOutcomeOf(t, metric); tags["outcome"] != "failed" {
 		t.Errorf("tag outcome = %v, want failed", tags)
-	}
-	if _, refused := lockTagsOf(t, root); refused != nil {
-		t.Errorf("a race was recorded as a refusal: %+v", refused)
 	}
 }
 
@@ -1318,7 +1259,8 @@ func TestPipelineCloneWritesMetricTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, applied, _ := lock.MetricTags("dev", "metrics/average_order.json"); appliedNames(applied) != "Finance" {
+	id, _, _ := lock.MetricSeen("dev", "metrics/average_order.json")
+	if applied := lock.TagsApplied("dev", wfdir.PipelineKind, "metrics/average_order.json", id); appliedNames(applied) != "Finance" {
 		t.Errorf("tagsApplied = %+v", applied)
 	}
 	// Clean on arrival: a push changes nothing.
@@ -1423,7 +1365,7 @@ func TestMetricTagsTwoEntriesForOneIDNeverRemoveAnAssertedName(t *testing.T) {
 				f.RenameTag("Fin", "Finance")
 				setTags(t, root, order)
 				pushTagged(t, root)
-				if applied, _ := lockTagsOf(t, root); len(applied) != 2 {
+				if applied := lockTagsOf(t, root); len(applied) != 2 {
 					t.Fatalf("tagsApplied = %+v, want two entries for %s", applied, finID)
 				}
 				before := len(f.tagPatches())
@@ -1463,6 +1405,7 @@ func TestPlanMetricTags(t *testing.T) {
 		adds        string
 		removes     string
 		renamed     string
+		drifted     string
 		wantPending bool
 	}{
 		{name: "satisfied across case", file: []string{"finance"}, live: []api.Tag{tag("t1", "Finance")}},
@@ -1482,8 +1425,12 @@ func TestPlanMetricTags(t *testing.T) {
 			removes: "Finance", wantPending: true},
 		{name: "the file updated after a rename keeps it", file: []string{"Finance"},
 			live: []api.Tag{tag("t1", "Finance")}, applied: []wfdir.AppliedTag{rec("t1", "Fin")}},
-		{name: "a web-app removal of a folder name is re-added", file: []string{"Sales"},
-			applied: []wfdir.AppliedTag{rec("t1", "Sales")}, adds: "Sales", wantPending: true},
+		{name: "a web-app removal of a folder name is drift, never re-added", file: []string{"Sales"},
+			applied: []wfdir.AppliedTag{rec("t1", "Sales")}, drifted: "Sales"},
+		{name: "a drifted name beside an add", file: []string{"Sales", "Ops"},
+			applied: []wfdir.AppliedTag{rec("t1", "Sales")}, drifted: "Sales", adds: "Ops", wantPending: true},
+		{name: "a drifted name matched again by a live tag is in place", file: []string{"Sales"},
+			live: []api.Tag{tag("t2", "Sales")}, applied: []wfdir.AppliedTag{rec("t1", "Sales")}},
 		// Two entries for ONE id — the file listed a tag's old and new name. An
 		// id is removed only when NO entry for it is still named by the file, in
 		// whatever order the entries were recorded.
@@ -1501,7 +1448,7 @@ func TestPlanMetricTags(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			plan := planMetricTags(tc.file, tc.live, tc.applied)
+			plan := planTags(tc.file, tc.live, tc.applied)
 			if got := strings.Join(plan.Adds, ","); got != tc.adds {
 				t.Errorf("adds = %q, want %q", got, tc.adds)
 			}
@@ -1511,9 +1458,43 @@ func TestPlanMetricTags(t *testing.T) {
 			if got := strings.Join(plan.Renamed, ","); got != tc.renamed {
 				t.Errorf("renamed = %q, want %q", got, tc.renamed)
 			}
+			if got := strings.Join(plan.Drifted, ","); got != tc.drifted {
+				t.Errorf("drifted = %q, want %q", got, tc.drifted)
+			}
 			if plan.pending() != tc.wantPending {
 				t.Errorf("pending = %v", plan.pending())
 			}
 		})
+	}
+}
+
+// TestAMetricPullWritesNoTag: a pull's anchor pass over a metric file whose
+// list differs from the metric records what is held and sends no PATCH, as
+// every other kind's pull does.
+func TestAMetricPullWritesNoTag(t *testing.T) {
+	f := newFakePipelineInstance(t)
+	signInPipeline(t, f)
+	root := seedTaggedStack(t, f, `["Finance"]`)
+	pushTagged(t, root)
+	setTags(t, root, `["Finance","Sales"]`)
+	patches := len(f.tagPatches())
+
+	t.Chdir(root)
+	stack := flagStack
+	flagStack = "dev"
+	t.Cleanup(func() { flagStack = stack })
+	resolved, err := resolveInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, err := openFolder(context.Background(), resolved, wfdir.PipelineKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runPipelinePush(context.Background(), folder, nil, pipelinePushOptions{NoCreate: true, LiveFirst: true, Pull: true}); err != nil {
+		t.Fatalf("pull's pass: %v", err)
+	}
+	if got := f.tagPatches()[patches:]; len(got) != 0 {
+		t.Fatalf("a pull sent %d tag PATCH(es): %+v", len(got), got)
 	}
 }

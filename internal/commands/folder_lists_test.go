@@ -191,14 +191,14 @@ func TestAutomationFileWithAnEmptyFolderListClearsTheRows(t *testing.T) {
 // A data app's `"allowedFolders": []` patches the row's list to empty, and
 // says so as the change it is.
 func TestAppManifestWithAnEmptyFolderListClearsTheRows(t *testing.T) {
-	row := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-u", Role: api.FolderRoleUpload}}}
+	row := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-u", Role: api.FolderRoleAdd}}}
 	m := &wfdir.Manifest{Kind: wfdir.KindDataApp, AllowedFolders: &[]wfdir.FolderEntry{}}
 	p := appSettingsPatch(m, row)
 	body, err := json.Marshal(p)
 	if err != nil || p.AllowedFolders == nil || !strings.Contains(string(body), `"allowedFolders":[]`) {
 		t.Fatalf("an emptied list patched %s (%v)", body, err)
 	}
-	if got := appSettingsChanges(p, row); !reflect.DeepEqual(got, []string{"Folders: − upload Uploads"}) {
+	if got := appSettingsChanges(p, row); !reflect.DeepEqual(got, []string{"Folders: − add Uploads"}) {
 		t.Fatalf("the change reads %q", got)
 	}
 }
@@ -239,12 +239,12 @@ func TestDryRunNamesTheFolderRolesAUnitGives(t *testing.T) {
 // the push leaves the row's alone; declared, it is compared as a set by the
 // names the read gives, and sent whole when it differs.
 func TestAppFolderListIsASettingOfItsOwn(t *testing.T) {
-	row := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-u", Role: api.FolderRoleUpload}}}
+	row := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-u", Role: api.FolderRoleAdd}}}
 	m := &wfdir.Manifest{Kind: wfdir.KindDataApp}
 	if p := appSettingsPatch(m, row); !p.Empty() {
 		t.Fatalf("a manifest without allowedFolders patched %+v", p)
 	}
-	m.AllowedFolders = &[]wfdir.FolderEntry{{Folder: "uploads", Role: api.FolderRoleUpload}}
+	m.AllowedFolders = &[]wfdir.FolderEntry{{Folder: "uploads", Role: api.FolderRoleAdd}}
 	if p := appSettingsPatch(m, row); !p.Empty() {
 		t.Fatalf("the same list, case folded, patched %+v", p)
 	}
@@ -253,7 +253,7 @@ func TestAppFolderListIsASettingOfItsOwn(t *testing.T) {
 	if p.AllowedFolders == nil || !reflect.DeepEqual(*p.AllowedFolders, []api.FolderListEntry{{Folder: "Uploads", Role: api.FolderRoleRead}}) {
 		t.Fatalf("a changed list patched %+v", p.AllowedFolders)
 	}
-	if got := appSettingsChanges(p, row); !reflect.DeepEqual(got, []string{"Folders: + read Uploads, − upload Uploads"}) {
+	if got := appSettingsChanges(p, row); !reflect.DeepEqual(got, []string{"Folders: + read Uploads, − add Uploads"}) {
 		t.Fatalf("the change reads %q", got)
 	}
 	body, err := json.Marshal(api.DataAppPatch{})
@@ -263,25 +263,26 @@ func TestAppFolderListIsASettingOfItsOwn(t *testing.T) {
 
 	// A list changed in Ronja since the last sync is drift, not overwritten;
 	// a rename of a Folder on it is not.
-	baseline := &wfdir.InstanceState{AllowedFolders: &[]api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-u", Role: api.FolderRoleUpload}}}
-	renamed := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Uploads 2026", FolderID: "folder-u", Role: api.FolderRoleUpload}}}
+	baseline := &wfdir.InstanceState{AllowedFolders: &[]api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-u", Role: api.FolderRoleAdd}}}
+	renamed := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Uploads 2026", FolderID: "folder-u", Role: api.FolderRoleAdd}}}
 	if drift := appSettingsDriftOf(baseline, renamed, appSettingsPatch(m, renamed)); len(drift) != 0 {
 		t.Fatalf("a renamed Folder read as drift: %+v", drift)
 	}
 	moved := &api.DataApp{AllowedFolders: []api.FolderListEntry{{Folder: "Inbox", FolderID: "folder-i", Role: api.FolderRoleRead}}}
 	if drift := appSettingsDriftOf(baseline, moved, appSettingsPatch(m, moved)); len(drift) != 1 || drift[0].Field != "Folders" ||
-		drift[0].Baseline != "upload Uploads" || drift[0].Remote != "read Inbox" {
+		drift[0].Baseline != "add Uploads" || drift[0].Remote != "read Inbox" {
 		t.Fatalf("a list changed in Ronja: %+v", drift)
 	}
 }
 
 // A data app's Folder list needs format 11, which a save stamps and a hand
 // edit must declare, so an older ronja refuses the folder rather than
-// deploying the app without its Folders; and it holds an app's roles only.
+// deploying the app without its Folders; and it holds the roles a list gives
+// only.
 func TestAppManifestFolderListNeedsItsFormatVersion(t *testing.T) {
 	root := t.TempDir()
 	m := &wfdir.Manifest{Kind: wfdir.KindDataApp, Title: "Board", Entrypoint: "App.tsx"}
-	m.AllowedFolders = &[]wfdir.FolderEntry{{Folder: "Uploads", Role: api.FolderRoleUpload}}
+	m.AllowedFolders = &[]wfdir.FolderEntry{{Folder: "Uploads", Role: api.FolderRoleAdd}}
 	if err := wfdir.SaveManifest(root, m); err != nil {
 		t.Fatal(err)
 	}
@@ -293,8 +294,8 @@ func TestAppManifestFolderListNeedsItsFormatVersion(t *testing.T) {
 		t.Fatalf("a Folder list below 11: %v", err)
 	}
 	for name, body := range map[string]string{
-		"an automation's role": `{"kind":"dataapp","formatVersion":11,"title":"x","entrypoint":"App.tsx","allowedFolders":[{"folder":"Uploads","role":"add"}],"instances":[]}`,
-		"a workflow's list":    `{"kind":"workflow","formatVersion":11,"title":"x","entrypoint":"main.py","allowedFolders":[],"instances":[]}`,
+		"a role no longer used": `{"kind":"dataapp","formatVersion":11,"title":"x","entrypoint":"App.tsx","allowedFolders":[{"folder":"Uploads","role":"server"}],"instances":[]}`,
+		"a workflow's list":     `{"kind":"workflow","formatVersion":11,"title":"x","entrypoint":"main.py","allowedFolders":[],"instances":[]}`,
 	} {
 		dir := t.TempDir()
 		writeLocal(t, dir, wfdir.ManifestName, body)
@@ -321,10 +322,10 @@ func TestAppFolderListPulls(t *testing.T) {
 		}
 	}, func(t *testing.T) {
 		fx.draftKind.webPublish("live\n")
-		app.AllowedFolders = []api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-uploads", Role: api.FolderRoleUpload}}
+		app.AllowedFolders = []api.FolderListEntry{{Folder: "Uploads", FolderID: "folder-uploads", Role: api.FolderRoleAdd}}
 	}, false)
 	m := loadAnyManifest(t, fx.root)
-	if want := []wfdir.FolderEntry{{Folder: "Uploads", Role: api.FolderRoleUpload}}; m.AllowedFolders == nil || !reflect.DeepEqual(*m.AllowedFolders, want) {
+	if want := []wfdir.FolderEntry{{Folder: "Uploads", Role: api.FolderRoleAdd}}; m.AllowedFolders == nil || !reflect.DeepEqual(*m.AllowedFolders, want) {
 		t.Fatalf("the pulled manifest's allowedFolders = %+v, want %+v", m.AllowedFolders, want)
 	}
 	if code, line, writes, out := applyOnce(t, fx); code != syncExitClean || len(writes) != 0 {

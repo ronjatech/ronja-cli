@@ -402,6 +402,9 @@ type folder struct {
 	// legacyNoted is set once the unclaimed-record note has been printed, so a
 	// command that re-matches the folder says it once.
 	legacyNoted bool
+	// tagsUnrecordedNoted is set once a push has said its folder holds no local
+	// tag record (tagRecord.unrecordedNoted).
+	tagsUnrecordedNoted bool
 	// ctx is the context the folder was opened under, kept for the one thing
 	// that has to make a request from inside a save: recording the anchor that
 	// save changed (recordManagedAnchors). Nil on the local-only openers.
@@ -1020,10 +1023,7 @@ func (f *folder) adoptLiveHashes() {
 		}
 		f.Lock.SetMetricSeen(f.Stack, path, recorded.MetricID, recorded.LiveSHA256, recorded.DeclaredSHA256)
 		if len(recorded.TagsApplied) > 0 {
-			f.Lock.SetMetricTagsApplied(f.Stack, path, recorded.MetricID, recorded.TagsApplied)
-		}
-		if recorded.TagsRefused != nil {
-			f.Lock.SetMetricTagsRefused(f.Stack, path, recorded.MetricID, recorded.TagsRefused)
+			f.Lock.SetTagsApplied(f.Stack, f.Kind, path, recorded.MetricID, recorded.TagsApplied)
 		}
 		if recorded.Name != "" {
 			f.Lock.SetMetricName(f.Stack, path, recorded.MetricID, recorded.Name)
@@ -1031,6 +1031,17 @@ func (f *folder) adoptLiveHashes() {
 		if recorded.Stem != "" {
 			f.Lock.SetMetricStem(f.Stack, path, recorded.MetricID, recorded.Stem)
 		}
+	}
+	// The other `tags` records, on the same rule: a table file's, and a
+	// workflow's or data app's (whose setter records nothing unless the stack
+	// is bound to the row the record was taken against).
+	for path, recorded := range inst.TableDocs {
+		if len(recorded.TagsApplied) > 0 && f.Lock.TagsApplied(f.Stack, f.Kind, path, recorded.TableID) == nil {
+			f.Lock.SetTagsApplied(f.Stack, f.Kind, path, recorded.TableID, recorded.TagsApplied)
+		}
+	}
+	if t := inst.Tags; t != nil && len(t.Applied) > 0 && f.Lock.TagsApplied(f.Stack, f.Kind, "", t.ResourceID) == nil {
+		f.Lock.SetTagsApplied(f.Stack, f.Kind, "", t.ResourceID, t.Applied)
 	}
 }
 

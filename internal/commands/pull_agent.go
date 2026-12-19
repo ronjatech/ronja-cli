@@ -9,6 +9,7 @@ import (
 
 	"github.com/ronjatech/ronja-cli/internal/api"
 	"github.com/ronjatech/ronja-cli/internal/markers"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 )
 
 // `ronja sync pull` in an Agent folder: each Agent the folder manages on the
@@ -53,14 +54,20 @@ func pullAgent(ctx context.Context, client *api.Client, f *folder) (*pullPlan, e
 			return nil, fmt.Errorf("read Agent %s: %w", claim.ResourceID, err)
 		}
 		have := parsed[address]
+		var tags taglist.List
 		if have != nil {
-			if wire, err := resolveAgentFile(f, have); err == nil {
+			var changed bool
+			if tags, changed, err = pulledTagList(ctx, client, api.TagTargetAgent, row.ID, have.Tags); err != nil {
+				return nil, err
+			}
+			if wire, err := resolveAgentFile(f, have); err == nil && !changed {
 				if changed, _ := agentDelta(have, wire, row); len(changed) == 0 {
 					continue
 				}
 			}
 		}
 		file, literals := pulledAgentFile(f, address, have, row)
+		file.Tags = tags
 		settings, err := renderPulledAgent(f, address, file, row)
 		if err != nil {
 			return nil, err
@@ -112,6 +119,7 @@ func pulledAgentFile(f *folder, address string, have *agentFile, row *api.Agent)
 		out := append([]string{}, in...)
 		return &out
 	}
+	// The `tags` list is pullAgent's.
 	out := &agentFile{}
 	var literals []pullLiteral
 	if declares(have.Name != nil) {

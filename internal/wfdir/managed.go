@@ -194,8 +194,9 @@ func (l *Lock) ManagedID(stack string, kind Kind, address string) string {
 // for an older CLI: it merges the anchor it writes over the one it read, and
 // keeps every key it does not know (see commands' mergeAnchor).
 type folderAnchor struct {
-	HeadVersionID string `json:"headVersionID,omitempty"`
-	Title         string `json:"title,omitempty"`
+	HeadVersionID string       `json:"headVersionID,omitempty"`
+	Title         string       `json:"title,omitempty"`
+	TagsApplied   []AppliedTag `json:"tagsApplied,omitempty"`
 }
 
 // A table's CHECKS record and the DOCS-SIDECAR records are not here: both live
@@ -224,8 +225,11 @@ type metricAnchor struct {
 	Name           string       `json:"name,omitempty"`
 	Stem           string       `json:"stem,omitempty"`
 	TagsApplied    []AppliedTag `json:"tagsApplied,omitempty"`
-	TagsRefused    *TagsRefusal `json:"tagsRefused,omitempty"`
 }
+
+// RetiredTagsRefusedKey is a key older CLIs wrote on a metric's lock entry and
+// claim: ignored when read, dropped at the next write.
+const RetiredTagsRefusedKey = "tagsRefused"
 
 // LegacyDocsAnchorKey is the key an earlier build of this branch kept a
 // folder's docs-sidecar records under on ONE claim's anchor (the "docs host":
@@ -239,13 +243,15 @@ type metricAnchor struct {
 const LegacyDocsAnchorKey = "tableDocs"
 
 type automationAnchor struct {
-	UpdatedAt string `json:"updatedAt,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Stem      string `json:"stem,omitempty"`
+	UpdatedAt   string       `json:"updatedAt,omitempty"`
+	Name        string       `json:"name,omitempty"`
+	Stem        string       `json:"stem,omitempty"`
+	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
 }
 
 type agentAnchor struct {
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	UpdatedAt   string       `json:"updatedAt,omitempty"`
+	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
 }
 
 // AnchorKeys is every `applied` key this build reads and writes for a claim
@@ -270,6 +276,10 @@ func AnchorKeys(managedKind string) []string {
 	keys := make([]string, 0, 6)
 	for k := range jsonFieldNames(reflect.TypeOf(v)) {
 		keys = append(keys, k)
+	}
+	if managedKind == ManagedMetric {
+		// Owned so a merge clears it.
+		keys = append(keys, RetiredTagsRefusedKey)
 	}
 	sort.Strings(keys)
 	return keys
@@ -299,19 +309,20 @@ func (l *Lock) Anchor(stack string, kind Kind, address string) map[string]any {
 		entry := l.Stacks[stack]
 		switch ManagedKindAt(kind, address) {
 		case ManagedWorkflow, ManagedDataApp, ManagedModule:
-			v = folderAnchor{HeadVersionID: entry.HeadVersionID, Title: entry.Title}
+			v = folderAnchor{HeadVersionID: entry.HeadVersionID, Title: entry.Title, TagsApplied: entry.tagsOn(kind)}
 		case ManagedTable:
 			t := entry.Tables[address]
 			v = tableAnchor{LiveSHA256: t.LiveSHA256, MetaSHA256: t.MetaSHA256, Name: t.Name, Stem: t.Stem}
 		case ManagedMetric:
 			m := entry.Metrics[address]
 			v = metricAnchor{LiveSHA256: m.LiveSHA256, DeclaredSHA256: m.DeclaredSHA256, Name: m.Name, Stem: m.Stem,
-				TagsApplied: m.TagsApplied, TagsRefused: m.TagsRefused}
+				TagsApplied: m.TagsApplied}
 		case ManagedAutomation:
 			a := entry.Automations[address]
-			v = automationAnchor{UpdatedAt: a.UpdatedAt, Name: a.Name, Stem: a.Stem}
+			v = automationAnchor{UpdatedAt: a.UpdatedAt, Name: a.Name, Stem: a.Stem, TagsApplied: a.TagsApplied}
 		case ManagedAgent:
-			v = agentAnchor{UpdatedAt: entry.Agents[address].UpdatedAt}
+			a := entry.Agents[address]
+			v = agentAnchor{UpdatedAt: a.UpdatedAt, TagsApplied: a.TagsApplied}
 		case "":
 			// Not an address this folder kind holds: nothing is anchored there.
 		default:
@@ -466,7 +477,7 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 			return fmt.Errorf("SetManaged has no lock field for folder kind %q", kind.Name)
 		}
 		if *field != id {
-			entry.HeadVersionID, entry.Title = "", ""
+			entry.HeadVersionID, entry.Title, entry.TagsApplied, entry.TagsAppliedTo = "", "", nil, ""
 		}
 		*field = id
 		if anchor != nil {
@@ -474,7 +485,7 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 			if err := fromObject(anchor, &a); err != nil {
 				return err
 			}
-			entry.HeadVersionID, entry.Title = a.HeadVersionID, a.Title
+			entry.HeadVersionID, entry.Title, entry.TagsApplied, entry.TagsAppliedTo = a.HeadVersionID, a.Title, a.TagsApplied, id
 		}
 	case ManagedTable:
 		if entry.Tables == nil {
@@ -523,7 +534,7 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 				return err
 			}
 			m.LiveSHA256, m.DeclaredSHA256, m.Name, m.Stem = a.LiveSHA256, a.DeclaredSHA256, a.Name, a.Stem
-			m.TagsApplied, m.TagsRefused = a.TagsApplied, a.TagsRefused
+			m.TagsApplied = a.TagsApplied
 		}
 		entry.Metrics[address] = m
 	case ManagedAutomation:
@@ -540,7 +551,7 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 			if err := fromObject(anchor, &v); err != nil {
 				return err
 			}
-			a.UpdatedAt, a.Name, a.Stem = v.UpdatedAt, v.Name, v.Stem
+			a.UpdatedAt, a.Name, a.Stem, a.TagsApplied = v.UpdatedAt, v.Name, v.Stem, v.TagsApplied
 		}
 		entry.Automations[address] = a
 	case ManagedAgent:
@@ -557,7 +568,7 @@ func (l *Lock) SetManaged(stack string, kind Kind, address, id string, anchor ma
 			if err := fromObject(anchor, &v); err != nil {
 				return err
 			}
-			a.UpdatedAt = v.UpdatedAt
+			a.UpdatedAt, a.TagsApplied = v.UpdatedAt, v.TagsApplied
 		}
 		entry.Agents[address] = a
 	case "":
@@ -583,9 +594,9 @@ func (l *Lock) DropManaged(stack string, kind Kind, address string) {
 	}
 	switch kind.Name {
 	case KindWorkflow:
-		entry.WorkflowID, entry.HeadVersionID, entry.Title = "", "", ""
+		entry.WorkflowID, entry.HeadVersionID, entry.Title, entry.TagsApplied, entry.TagsAppliedTo = "", "", "", nil, ""
 	case KindDataApp:
-		entry.DataAppID, entry.HeadVersionID, entry.Title = "", "", ""
+		entry.DataAppID, entry.HeadVersionID, entry.Title, entry.TagsApplied, entry.TagsAppliedTo = "", "", "", nil, ""
 	case KindModule:
 		entry.ModuleID, entry.HeadVersionID, entry.Title = "", "", ""
 	case KindPipeline, KindAutomation, KindAgent:

@@ -21,6 +21,9 @@ type peers struct {
 	ipcSet    func(string) error
 	logf      func(format string, args ...any)
 	now       func() time.Time
+	// endRun resets every connection the forwarder still holds with the
+	// run at an address whose admission ends, before its flows close.
+	endRun func(netip.Addr)
 
 	// ipcMu orders every map change with its ipcSet, which is never called
 	// under mu: removing a peer waits for its receiver, which may be in the
@@ -36,14 +39,15 @@ type peers struct {
 type peer struct {
 	admitted
 	timer *time.Timer
-	// flows are the forwarder's connections for this admission, closed
-	// when it ends.
+	// flows are the machine side of each TCP connection for this admission
+	// and both sides of each UDP one, closed when it ends (endRun resets the
+	// run's TCP side).
 	flows map[io.Closer]struct{}
 }
 
 func newPeers(outpostID string, self key.NodePublic, passKey func() ed25519.PublicKey, ipcSet func(string) error, logf func(string, ...any)) *peers {
 	return &peers{outpostID: outpostID, self: self, passKey: passKey, ipcSet: ipcSet, logf: logf, now: time.Now,
-		byKey: map[key.NodePublic]*peer{}, byAddr: map[netip.Addr]*peer{}}
+		endRun: func(netip.Addr) {}, byKey: map[key.NodePublic]*peer{}, byAddr: map[netip.Addr]*peer{}}
 }
 
 // handle answers a control message from src on host: 'A' once the run is a
@@ -86,8 +90,9 @@ func (ps *peers) handle(host string, src key.NodePublic, data []byte) []byte {
 	ps.byKey[src], ps.byAddr[a.address] = p, p
 	ps.mu.Unlock()
 
-	closeAll(ended)
 	if expired != nil {
+		ps.endRun(expired.address)
+		closeAll(ended)
 		ps.unpeer(expired, "its pass expired")
 	}
 	ep := relayEndpoint{host: host, key: src}
@@ -97,6 +102,7 @@ func (ps *peers) handle(host string, src key.NodePublic, data []byte) []byte {
 		ps.mu.Lock()
 		ended = ps.forgetLocked(p)
 		ps.mu.Unlock()
+		ps.endRun(a.address)
 		closeAll(ended)
 		ps.logf("could not add run %s as a peer: %v", a.run, err)
 		return []byte("Nthe outpost could not add the run: " + err.Error())
@@ -126,6 +132,7 @@ func (ps *peers) remove(p *peer, why string) {
 	}
 	flows := ps.forgetLocked(p)
 	ps.mu.Unlock()
+	ps.endRun(p.address)
 	closeAll(flows)
 	ps.unpeer(p, why)
 }

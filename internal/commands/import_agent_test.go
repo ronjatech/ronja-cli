@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,5 +144,71 @@ func TestImportLeavesAgentsOutOnAServerThatDoesNotManageThem(t *testing.T) {
 	out, err := runCLI(t, t.TempDir(), "import", "feature", filepath.Join(t.TempDir(), "repo"), "--stack", "main", "--only", agentOtherID)
 	if err == nil || !strings.Contains(out+err.Error(), "older than this ronja") {
 		t.Fatalf("--only an Agent on an older server was not refused: %v\n%s", err, out)
+	}
+}
+
+// TestImportWritesAutomationAndAgentTags: an imported automation's and Agent's
+// file lists the tags read once at import, and the lock records exactly those,
+// so status reads clean and deleting a name is a removal; a row with no tags
+// gets no key; one whose tags could not be read gets no key, a note and no
+// record, as a clone does.
+func TestImportWritesAutomationAndAgentTags(t *testing.T) {
+	for _, k := range []struct {
+		name, target, folder, path string
+		kind                       wfdir.Kind
+	}{
+		{"automation", api.TagTargetAutomation + "/sjob-weekly", "automations/sales", "weekly.json", wfdir.AutomationKind},
+		{"Agent", api.TagTargetAgent + "/" + agentTriageID, "agents/sales", "triage.json", wfdir.AgentKind},
+	} {
+		id := strings.SplitN(k.target, "/", 2)[1]
+		recorded := func(t *testing.T, dir string) []wfdir.AppliedTag {
+			t.Helper()
+			lock, err := wfdir.LoadLock(filepath.Join(dir, k.folder))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return lock.TagsApplied("main", k.kind, k.path, id)
+		}
+		t.Run(k.name+" tagged", func(t *testing.T) {
+			f := agentImportFixture(t)
+			f.tags.tagInWebApp(k.target, "Quarterly")
+			dir, _ := runImport(t, f)
+			if body := readFile(t, dir, k.folder, k.path); !strings.Contains(body, `"tags": [`) || !strings.Contains(body, `"Quarterly"`) {
+				t.Fatalf("%s lists no tags:\n%s", k.path, body)
+			}
+			if got := recorded(t, dir); len(got) != 1 || got[0].Name != "Quarterly" {
+				t.Fatalf("the lock records %+v, want Quarterly", got)
+			}
+			if out := statusOf(dir, "sync", "status", "--stack", "main")(t); strings.Contains(out, "Quarterly") {
+				t.Fatalf("status after the import names the tag:\n%s", out)
+			}
+			body := readFile(t, dir, k.folder, k.path)
+			writeLocal(t, filepath.Join(dir, k.folder), k.path, strings.Replace(body, `"Quarterly"`, ``, 1))
+			if out := statusOf(dir, "sync", "status", "--stack", "main")(t); !strings.Contains(out, "−Quarterly") {
+				t.Fatalf("status does not remove a tag deleted from the list:\n%s", out)
+			}
+		})
+		t.Run(k.name+" untagged", func(t *testing.T) {
+			dir, _ := runImport(t, agentImportFixture(t))
+			if body := readFile(t, dir, k.folder, k.path); strings.Contains(body, `"tags"`) {
+				t.Fatalf("%s of a row with no tags has a key:\n%s", k.path, body)
+			}
+		})
+		t.Run(k.name+" unread", func(t *testing.T) {
+			f := agentImportFixture(t)
+			f.tags.tagInWebApp(k.target, "Quarterly")
+			f.fail["GET /api/v2/tag/of/"+k.target] = http.StatusInternalServerError
+			var dir string
+			stderr := captureStderr(t, func() { dir, _ = runImport(t, f) })
+			if body := readFile(t, dir, k.folder, k.path); strings.Contains(body, `"tags"`) {
+				t.Fatalf("%s has a key though its tags could not be read:\n%s", k.path, body)
+			}
+			if !strings.Contains(stderr, "could not be read") || !strings.Contains(stderr, id) {
+				t.Fatalf("no note names the unread tags:\n%s", stderr)
+			}
+			if got := recorded(t, dir); got != nil {
+				t.Fatalf("the lock records %+v for tags it never read", got)
+			}
+		})
 	}
 }

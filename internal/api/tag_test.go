@@ -16,15 +16,15 @@ const tagFixture = `[
   {"tenantID":"tenant-1","id":"tag-kpi","name":"Board KPI","color":"gold","description":"x","spaceID":"space-1","createdAt":"2026-09-02T00:00:00Z"}
 ]`
 
-func TestListTableTagsDecodesTheCatalogRow(t *testing.T) {
+func TestListTagsDecodesTheCatalogRow(t *testing.T) {
 	var gotPath, gotMethod string
 	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotMethod = r.URL.Path, r.Method
 		writeString(w, tagFixture)
 	})
-	tags, err := client.ListTableTags(context.Background(), "table-aov")
+	tags, err := client.ListTags(context.Background(), TagTargetTable, "table-aov")
 	if err != nil {
-		t.Fatalf("ListTableTags: %v", err)
+		t.Fatalf("ListTags: %v", err)
 	}
 	if gotMethod != "GET" || gotPath != "/api/v2/tag/of/table/table-aov" {
 		t.Errorf("request = %s %s", gotMethod, gotPath)
@@ -34,18 +34,19 @@ func TestListTableTagsDecodesTheCatalogRow(t *testing.T) {
 	}
 }
 
-func TestListTableTagsAnswersEmptyForNull(t *testing.T) {
+func TestListTagsAnswersEmptyForNull(t *testing.T) {
 	client := serve(t, func(w http.ResponseWriter, r *http.Request) { writeString(w, `null`) })
-	tags, err := client.ListTableTags(context.Background(), "table-aov")
+	tags, err := client.ListTags(context.Background(), TagTargetTable, "table-aov")
 	if err != nil {
-		t.Fatalf("ListTableTags: %v", err)
+		t.Fatalf("ListTags: %v", err)
 	}
 	if tags == nil || len(tags) != 0 {
 		t.Errorf("tags = %#v, want an empty non-nil list", tags)
 	}
 }
 
-func TestPatchTableTagsSendsOnlyTheListsItHas(t *testing.T) {
+// An automation is a `scheduledjob` on the tag route.
+func TestPatchTagsSendsOnlyTheListsItHasToTheKindsRoute(t *testing.T) {
 	var gotMethod, gotPath string
 	var body map[string]json.RawMessage
 	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
@@ -57,12 +58,12 @@ func TestPatchTableTagsSendsOnlyTheListsItHas(t *testing.T) {
 		writeString(w, `{"tags":[{"id":"tag-fin","name":"Finance"},{"id":"tag-new","name":"Sales"}],
 			"added":["Sales"],"removed":[],"unmatchedRemoves":["tag-gone"],"created":["Sales"]}`)
 	})
-	out, err := client.PatchTableTags(context.Background(), "table-aov",
+	out, err := client.PatchTags(context.Background(), TagTargetAutomation, "job-1",
 		PatchTagsInput{Add: []string{"Sales"}, RemoveIDs: []string{"tag-gone"}})
 	if err != nil {
-		t.Fatalf("PatchTableTags: %v", err)
+		t.Fatalf("PatchTags: %v", err)
 	}
-	if gotMethod != "PATCH" || gotPath != "/api/v2/tag/of/table/table-aov" {
+	if gotMethod != "PATCH" || gotPath != "/api/v2/tag/of/scheduledjob/job-1" {
 		t.Errorf("request = %s %s", gotMethod, gotPath)
 	}
 	if _, has := body["remove"]; has {
@@ -80,12 +81,12 @@ func TestPatchTableTagsSendsOnlyTheListsItHas(t *testing.T) {
 	}
 }
 
-// The metric loop reads a 404 as an instance older than the route.
-func TestPatchTableTagsReportsAMissingRouteByStatus(t *testing.T) {
+// The push reads a 404 as an instance older than the route.
+func TestPatchTagsReportsAMissingRouteByStatus(t *testing.T) {
 	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 	})
-	_, err := client.PatchTableTags(context.Background(), "table-aov", PatchTagsInput{Add: []string{"x"}})
+	_, err := client.PatchTags(context.Background(), TagTargetTable, "table-aov", PatchTagsInput{Add: []string{"x"}})
 	if StatusOf(err) != http.StatusNotFound {
 		t.Errorf("status = %d (%v), want 404", StatusOf(err), err)
 	}

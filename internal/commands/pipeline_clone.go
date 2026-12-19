@@ -203,6 +203,8 @@ type cloneSource struct {
 	// ManagedBy is the live row's `managedBy`: the repository folder that
 	// deploys it, nil for none (managed_notice.go).
 	ManagedBy *api.ManagedBy
+	// Tags are the table's tags (clonedTags), written to tables/<stem>.json.
+	Tags []wfdir.AppliedTag
 }
 
 // skippedTables is what a clone left behind, split by REASON rather than lumped
@@ -370,19 +372,7 @@ func fetchCloneMetrics(ctx context.Context, client *api.Client, used map[string]
 				item.ID, item.Name)
 			continue
 		}
-		// The TAGS, per metric. A read that fails — a non-admin on an archived
-		// metric, an instance with no tag route — writes NO key and says so,
-		// never `[]`: an empty list ASSERTS no tags, and the next push would strip
-		// every tag the metric has.
-		var tags []wfdir.AppliedTag
-		if live, err := client.ListTableTags(ctx, row.IdentityID()); err != nil {
-			fmt.Fprintf(os.Stderr, "  Note: the tags on metric %s (%s) could not be read (%v), so its file has no \"tags\" key and the folder leaves them alone.\n",
-				item.ID, item.Name, err)
-		} else {
-			for _, tag := range live {
-				tags = append(tags, wfdir.AppliedTag{ID: tag.ID, Name: tag.Name})
-			}
-		}
+		tags := clonedTags(ctx, client, api.TagTargetTable, row.IdentityID(), fmt.Sprintf("metric %s (%s)", item.ID, item.Name))
 		body, err := renderMetricFile(row, tags)
 		if err != nil {
 			return nil, fmt.Errorf("write the metric file for %s (%s): %w", item.ID, item.Name, err)
@@ -554,6 +544,7 @@ func fetchCloneSources(ctx context.Context, client *api.Client, used map[string]
 			LiveCode:  liveCode,
 			URL:       row.URL,
 			ManagedBy: row.ManagedBy,
+			Tags:      clonedTags(ctx, client, api.TagTargetTable, row.IdentityID(), "table "+row.IdentityID()),
 		})
 	}
 
@@ -745,6 +736,14 @@ func writePipelineClone(ctx context.Context, resolved *config.Resolved, featureI
 			return fmt.Errorf("write %s: %w", c.Path, err)
 		}
 	}
+	for _, s := range sources {
+		if len(s.Tags) == 0 {
+			continue
+		}
+		if err := wfdir.WriteFile(root, wfdir.TableDocsPath(tableNameFor(s.Path)), tagsOnlyFile(recordedNames(s.Tags))); err != nil {
+			return fmt.Errorf("write the tags of %s: %w", s.Path, err)
+		}
+	}
 
 	key := wfdir.InstanceKey{URL: resolved.URL, TenantID: resolved.TenantID}
 	manifest := &wfdir.Manifest{Kind: wfdir.KindPipeline, Title: featureName}
@@ -787,6 +786,9 @@ func writePipelineClone(ctx context.Context, resolved *config.Resolved, featureI
 		if s.LiveName != "" {
 			liveHash.setTableName(s.Path, s.TableID, s.LiveName)
 		}
+		if len(s.Tags) > 0 {
+			liveHash.tagRecordOf(wfdir.TableDocsPath(tableNameFor(s.Path)), s.TableID).Set(s.Tags)
+		}
 	}
 	for _, m := range metricSources {
 		// BOTH fingerprints, and neither is optional. The live one is what
@@ -805,7 +807,7 @@ func writePipelineClone(ctx context.Context, resolved *config.Resolved, featureI
 		// --stack folder has the recording committed and never gets there.
 		liveHash.setMetricSeen(m.Path, m.MetricID, m.LiveSHA256, m.Declared)
 		if len(m.Tags) > 0 {
-			liveHash.setMetricTagsApplied(m.Path, m.MetricID, m.Tags)
+			liveHash.tagRecordOf(m.Path, m.MetricID).Set(m.Tags)
 		}
 		if m.LiveName != "" {
 			liveHash.setMetricName(m.Path, m.MetricID, m.LiveName)

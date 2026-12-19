@@ -16,6 +16,10 @@ import (
 	"go4.org/mem"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"tailscale.com/disco"
 	"tailscale.com/types/key"
 )
@@ -252,4 +256,104 @@ func TestANotHereLeavesThePeer(t *testing.T) {
 	if _, ok := n.peers.pass(runAddr); !ok {
 		t.Fatal("a NotHere from one relay removed the run")
 	}
+}
+
+// An ended admission leaves nothing of the run in the outpost's stack, so no
+// stale packet reaches the tunnel and crosses the handshake of the run let in
+// again at that address. A flow the run closed just before it exited is no
+// longer tracked, but still waits for the run's last acknowledgement.
+func TestAnEndedRunLeavesNoConnectionInTheTunnel(t *testing.T) {
+	for _, untracked := range []bool{false, true} {
+		name := "an open flow"
+		if untracked {
+			name = "a flow the outpost no longer tracks"
+		}
+		t.Run(name, func(t *testing.T) {
+			port, _ := lanServer(t)
+			ranges := []Range{{CIDR: "10.20.0.0/24", Ports: []int{int(port)}}}
+			fx := newTunnelFixture(t, false, Reach{Ranges: ranges}, port)
+			fx.present(t, ranges)
+			c, err := fx.dialTCP(port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			echoes(t, c)
+
+			fx.n.peers.mu.Lock()
+			p := fx.n.peers.byKey[fx.jobKey]
+			if untracked {
+				clear(p.flows)
+			}
+			fx.n.peers.mu.Unlock()
+			fx.n.peers.remove(p, "the test removed it")
+			leavesNothingOfTheRun(t, fx.n.fwd.st)
+		})
+	}
+	t.Run("a connection still in its handshake", func(t *testing.T) {
+		port, ended := lanServer(t)
+		ranges := []Range{{CIDR: "10.20.0.0/24", Ports: []int{int(port)}}}
+		fx := newTunnelFixture(t, false, Reach{Ranges: ranges}, port)
+		fx.present(t, ranges)
+		// The run's stack would answer the outpost's SYN-ACK with a reset;
+		// without the outpost as a peer it never hears it.
+		fx.jdev.RemoveAllPeers()
+		if _, err := fx.n.fwd.tun.Write([][]byte{synFromRun(port)}, 0); err != nil {
+			t.Fatal(err)
+		}
+
+		st := fx.n.fwd.st
+		eventually(t, 5*time.Second, func() bool {
+			for _, e := range st.RegisteredEndpoints() {
+				if ep, ok := e.(*tcp.Endpoint); ok && tcp.EndpointState(ep.State()) == tcp.StateSynRecv &&
+					addrOf(ep.Info().(*stack.TransportEndpointInfo).ID.RemoteAddress) == runAddr {
+					return true
+				}
+			}
+			return false
+		}, "the outpost answers the run's SYN")
+		fx.n.peers.mu.Lock()
+		p := fx.n.peers.byKey[fx.jobKey]
+		fx.n.peers.mu.Unlock()
+		fx.n.peers.remove(p, "the test removed it")
+
+		select {
+		case <-ended:
+		case <-time.After(time.Second):
+			t.Fatal("the outpost's connection to the LAN outlived the run")
+		}
+		leavesNothingOfTheRun(t, st)
+	})
+}
+
+// leavesNothingOfTheRun wants no endpoint with the run left in st within a
+// second, and no resend from st over the next.
+func leavesNothingOfTheRun(t *testing.T, st *stack.Stack) {
+	t.Helper()
+	eventually(t, time.Second, func() bool {
+		for _, e := range st.RegisteredEndpoints() {
+			if ep, ok := e.(*tcp.Endpoint); ok && addrOf(ep.Info().(*stack.TransportEndpointInfo).ID.RemoteAddress) == runAddr {
+				return false
+			}
+		}
+		return true
+	}, "no connection with the ended run is left in the outpost's stack")
+	before := st.Stats().TCP.Retransmits.Value()
+	time.Sleep(time.Second)
+	if n := st.Stats().TCP.Retransmits.Value() - before; n != 0 {
+		t.Fatalf("the outpost resent %d segments into the tunnel after the run ended", n)
+	}
+}
+
+// synFromRun is a TCP SYN from the run to 10.20.0.14:port, as an IPv4 packet.
+func synFromRun(port uint16) []byte {
+	b := make([]byte, header.IPv4MinimumSize+header.TCPMinimumSize)
+	src, to := tcpip.AddrFromSlice(runAddr.AsSlice()), tcpip.AddrFrom4([4]byte{10, 20, 0, 14})
+	ip := header.IPv4(b)
+	ip.Encode(&header.IPv4Fields{TotalLength: uint16(len(b)), TTL: 64, Protocol: uint8(header.TCPProtocolNumber), SrcAddr: src, DstAddr: to})
+	ip.SetChecksum(^ip.CalculateChecksum())
+	seg := header.TCP(b[header.IPv4MinimumSize:])
+	seg.Encode(&header.TCPFields{SrcPort: 40000, DstPort: port, SeqNum: 1, DataOffset: header.TCPMinimumSize, Flags: header.TCPFlagSyn, WindowSize: 65535})
+	seg.SetChecksum(^seg.CalculateChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber, src, to, header.TCPMinimumSize)))
+	return b
 }

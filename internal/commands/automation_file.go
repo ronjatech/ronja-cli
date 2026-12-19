@@ -12,6 +12,7 @@ import (
 
 	"github.com/ronjatech/ronja-cli/internal/api"
 	"github.com/ronjatech/ronja-cli/internal/markers"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
@@ -114,6 +115,10 @@ type automationFile struct {
 	// AllowedFolders is the automation's Folder list: each entry a Folder by
 	// name and the role it gives, read or add. See folder_lists.go.
 	AllowedFolders *[]folderEntry `json:"allowedFolders,omitempty"`
+
+	// Tags is the automation's `tags` list (resource_tags.go): written on the
+	// row by its own call, never part of the row's update.
+	Tags taglist.List `json:"tags,omitzero"`
 }
 
 // automationActionFile is the `action` object as a FILE declares it.
@@ -449,7 +454,7 @@ func checkAutomationVocabulary(file *automationFile) error {
 			return err
 		}
 	}
-	if err := wfdir.CheckFolderList(file.AllowedFolders, wfdir.AutomationFolderRoles); err != nil {
+	if err := wfdir.CheckFolderList(file.AllowedFolders); err != nil {
 		return err
 	}
 	if file.References != nil {

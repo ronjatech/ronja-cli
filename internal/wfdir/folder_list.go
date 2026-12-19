@@ -16,15 +16,13 @@ type FolderEntry struct {
 	Role   string `json:"role"`
 }
 
-// The roles each kind's Folder list gives, in the order a refusal names them.
-var (
-	AutomationFolderRoles = []string{api.FolderRoleRead, api.FolderRoleAdd}
-	AppFolderRoles        = []string{api.FolderRoleRead, api.FolderRoleUpload, api.FolderRoleServer}
-)
+// FolderRoles are the roles a Folder list gives, in the order a refusal names
+// them.
+var FolderRoles = []string{api.FolderRoleRead, api.FolderRoleAdd}
 
-// CheckFolderList refuses an entry that names no Folder or a role the kind's
-// list does not give, before any request.
-func CheckFolderList(list *[]FolderEntry, roles []string) error {
+// CheckFolderList refuses an entry that names no Folder or a role a list does
+// not give, before any request.
+func CheckFolderList(list *[]FolderEntry) error {
 	if list == nil {
 		return nil
 	}
@@ -32,8 +30,8 @@ func CheckFolderList(list *[]FolderEntry, roles []string) error {
 		if strings.TrimSpace(e.Folder) == "" {
 			return fmt.Errorf("allowedFolders[%d] names no folder — write the Folder's name in this feature (\"Inbox\"), a feature's address (\"Sales:/\") or its id", i)
 		}
-		if !slices.Contains(roles, e.Role) {
-			return fmt.Errorf("allowedFolders[%d].role is %q — the roles are %s", i, e.Role, strings.Join(roles, ", "))
+		if !slices.Contains(FolderRoles, e.Role) {
+			return fmt.Errorf("allowedFolders[%d].role is %q — the roles are %s", i, e.Role, strings.Join(FolderRoles, ", "))
 		}
 	}
 	return nil

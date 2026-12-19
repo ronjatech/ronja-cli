@@ -148,6 +148,7 @@ func newForwarder(reach Reach, ps *peers, logf func(string, ...any)) (*forwarder
 	f.st.AddRoute(tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: 1})
 	f.st.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(f.st, 0, 1024, f.forwardTCP).HandlePacket)
 	f.st.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(f.st, f.forwardUDP).HandlePacket)
+	ps.endRun = f.endRun
 	f.tun.events <- tun.EventUp
 	return f, nil
 }
@@ -209,9 +210,17 @@ func (f *forwarder) forwardTCP(r *tcp.ForwarderRequest) {
 		r.Complete(true)
 		return
 	}
+	// Only the machine side is a flow: endRun resets the run side.
+	untrack, ok := f.track(p, out)
+	if !ok {
+		out.Close()
+		r.Complete(true)
+		return
+	}
 	var wq waiter.Queue
 	ep, terr := r.CreateEndpoint(&wq)
 	if terr != nil {
+		untrack()
 		out.Close()
 		r.Complete(true)
 		return
@@ -224,18 +233,25 @@ func (f *forwarder) forwardTCP(r *tcp.ForwarderRequest) {
 	_ = ep.SetSockOpt(&interval)
 	_ = ep.SetSockOptInt(tcpip.KeepaliveCountOption, 4)
 	in := gonet.NewTCPConn(&wq, ep)
-	untrack, ok := f.track(p, in, out)
-	if !ok {
-		in.Close()
-		out.Close()
-		return
-	}
 	f.debug("run %s → tcp %s opened", p.run, target)
 	go func() {
 		defer untrack()
 		sent, received := splice(in, out)
 		f.debug("run %s → tcp %s closed: %d bytes sent, %d received", p.run, target, sent, received)
 	}()
+}
+
+// endRun aborts every TCP endpoint with the run at addr, handshaking and
+// closing ones included: a gone run acknowledges nothing, so anything polite
+// keeps resending into the tunnel and crosses the handshake of the next run
+// admitted at addr.
+func (f *forwarder) endRun(addr netip.Addr) {
+	for _, e := range f.st.RegisteredEndpoints() {
+		ep, ok := e.(*tcp.Endpoint)
+		if ok && addrOf(ep.Info().(*stack.TransportEndpointInfo).ID.RemoteAddress) == addr {
+			ep.Abort()
+		}
+	}
 }
 
 func (f *forwarder) debug(format string, args ...any) {

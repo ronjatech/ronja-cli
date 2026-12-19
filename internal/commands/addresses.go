@@ -252,18 +252,21 @@ func (f *folder) evaluateAddresses() (*addressOutcome, error) {
 	return out, nil
 }
 
-// refuseChecksLeftBehind refuses a table move whose checks file stayed at the
-// old stem: checks/<old>.json still on disk and checks/<new>.json not.
+// refuseChecksLeftBehind refuses a table move whose checks file, or tags file
+// (tables/<stem>.json), stayed at the old stem: the old one still on disk and
+// the new one not.
 //
-// A checks file is named by its table's stem, so it is renamed WITH the table —
-// and rekeyAddress re-keys the checks entry on that assumption. Applied with the
-// file left behind, the record would sit at a checks path nothing holds, which
+// Both are named by their table's stem, so they are renamed WITH the table —
+// and rekeyAddress re-keys their records on that assumption. Applied with a
+// checks file left behind, the record would sit at a path nothing holds, which
 // the checks pass reads as a DELETED checks file: every check the folder owns on
 // the table becomes an orphan, and the `--prune` the push then suggests SILENCES
 // them, while the file still declaring them is refused for naming no .sql file.
-// Refused here, before any edit, so the folder is left exactly as it was read.
+// A tags file left behind loses its record the same way, so the next push only
+// adds. Refused here, before any edit, so the folder is left exactly as it was
+// read.
 //
-// The checks file is held to where the CHAIN ends, not to this entry's `to`: in
+// The file is held to where the CHAIN ends, not to this entry's `to`: in
 // [{A, B}, {B, C}] the table ends at C, and telling the author to rename
 // checks/A.json to checks/B.json would only be refused again at entry 2.
 func (f *folder) refuseChecksLeftBehind(i int, entry wfdir.MovedEntry) error {
@@ -273,15 +276,21 @@ func (f *folder) refuseChecksLeftBehind(i int, entry wfdir.MovedEntry) error {
 			end = later.To
 		}
 	}
-	from, to := wfdir.ChecksPath(tableNameFor(entry.From)), wfdir.ChecksPath(tableNameFor(end))
-	if from == to {
-		return nil
+	for _, stemFile := range []struct {
+		path func(string) string
+		what string
+	}{{wfdir.ChecksPath, "health checks"}, {wfdir.TableDocsPath, "tags"}} {
+		from, to := stemFile.path(tableNameFor(entry.From)), stemFile.path(tableNameFor(end))
+		if from == to {
+			continue
+		}
+		if !fileExists(filepath.Join(f.Root, filepath.FromSlash(from))) || fileExists(filepath.Join(f.Root, filepath.FromSlash(to))) {
+			continue
+		}
+		return fmt.Errorf("%s declares %s moved to %s (\"moved\" entry %d), and the table's %s are still in %s with nothing at %s. That file is named by its table's stem and moves with it — rename %s to %s too, then push again",
+			wfdir.ManifestName, entry.From, end, i+1, stemFile.what, from, to, from, to)
 	}
-	if !fileExists(filepath.Join(f.Root, filepath.FromSlash(from))) || fileExists(filepath.Join(f.Root, filepath.FromSlash(to))) {
-		return nil
-	}
-	return fmt.Errorf("%s declares %s moved to %s (\"moved\" entry %d), and the table's health checks are still in %s with nothing at %s. A checks file is named by its table's stem and moves with it — rename %s to %s too, then push again",
-		wfdir.ManifestName, entry.From, end, i+1, from, to, from, to)
+	return nil
 }
 
 // fileExists reports whether a path names something on disk.
@@ -313,13 +322,16 @@ func appendMove(moves []addressMove, next addressMove) []addressMove {
 // rekeyAddress applies one move to every record this folder keeps for the
 // selected stack: the lock (or, with no stack, the manifest's binding), the
 // local baseline, the in-memory binding — and, for a table, the checks entry
-// keyed by its stem, since a check is a child of its table and moves with it.
+// and tags entries keyed by its stem, since both are children of the table and
+// move with it.
 func (f *folder) rekeyAddress(op addressOp) {
 	inst := f.State.For(f.Baseline())
 	paths := [][2]string{{op.from, op.to}}
 	if op.kind == wfdir.AddressTable {
-		if from, to := wfdir.ChecksPath(tableNameFor(op.from)), wfdir.ChecksPath(tableNameFor(op.to)); from != to {
-			paths = append(paths, [2]string{from, to})
+		for _, stemPath := range []func(string) string{wfdir.ChecksPath, wfdir.TableDocsPath} {
+			if from, to := stemPath(tableNameFor(op.from)), stemPath(tableNameFor(op.to)); from != to {
+				paths = append(paths, [2]string{from, to})
+			}
 		}
 	}
 	for _, p := range paths {
@@ -399,7 +411,7 @@ func (f *folder) dropAddress(op addressOp) {
 		// The table's checks stop being managed with it. Left behind, the checks
 		// entry would be visited as a deleted checks file, and `--prune` would
 		// then SILENCE checks on a row this folder just promised to leave alone.
-		paths = append(paths, wfdir.ChecksPath(tableNameFor(op.from)))
+		paths = append(paths, wfdir.ChecksPath(tableNameFor(op.from)), wfdir.TableDocsPath(tableNameFor(op.from)))
 	}
 	for _, p := range paths {
 		if f.Stack != "" {

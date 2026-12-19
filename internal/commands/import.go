@@ -447,19 +447,20 @@ func (imp *featureImport) plan() error {
 		imp.folders = append(imp.folders, f)
 	}
 	if len(automations.rows) > 0 {
-		automations.automations = map[string]*api.Automation{}
+		automations.automations, automations.tags = map[string]*api.Automation{}, map[string][]wfdir.AppliedTag{}
 		for _, row := range automations.rows {
 			auto, err := imp.client.GetAutomation(imp.ctx, row.res.ID)
 			if err != nil {
 				return fmt.Errorf("read automation %s (%s): %w", row.res.ID, row.res.Name, err)
 			}
 			automations.automations[row.address] = auto
+			automations.tags[row.address] = clonedTags(imp.ctx, imp.client, api.TagTargetAutomation, auto.ID, "automation "+auto.ID)
 		}
 		automations.seedTaken()
 		imp.folders = append(imp.folders, automations)
 	}
 	if len(agents.rows) > 0 {
-		agents.agents = map[string]*api.Agent{}
+		agents.agents, agents.tags = map[string]*api.Agent{}, map[string][]wfdir.AppliedTag{}
 		for _, row := range agents.rows {
 			agent, err := imp.client.GetAgent(imp.ctx, row.res.ID)
 			if err != nil {
@@ -469,6 +470,7 @@ func (imp *featureImport) plan() error {
 				return fmt.Errorf("Agent %s (%s) is %s, not live, so the inventory should not have listed it and nothing a folder holds can stand for it; nothing was written", row.res.ID, row.res.Name, agent.Lifecycle)
 			}
 			agents.agents[row.address] = agent
+			agents.tags[row.address] = clonedTags(imp.ctx, imp.client, api.TagTargetAgent, agent.ID, "Agent "+agent.ID)
 		}
 		imp.folders = append(imp.folders, agents)
 	}

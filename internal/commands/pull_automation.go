@@ -10,6 +10,7 @@ import (
 
 	"github.com/ronjatech/ronja-cli/internal/api"
 	"github.com/ronjatech/ronja-cli/internal/markers"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 )
 
 // `ronja automation pull`: each automation this folder manages on the stack,
@@ -55,12 +56,20 @@ func pullAutomation(ctx context.Context, client *api.Client, f *folder) (*pullPl
 			return nil, fmt.Errorf("read automation %s: %w", claim.ResourceID, err)
 		}
 		have := parsed[address]
-		if have != nil && automationFileHolds(f, have, row) {
+		var tags taglist.List
+		tagsChanged := false
+		if have != nil {
+			if tags, tagsChanged, err = pulledTagList(ctx, client, api.TagTargetAutomation, row.ID, have.Tags); err != nil {
+				return nil, err
+			}
+		}
+		if have != nil && !tagsChanged && automationFileHolds(f, have, row) {
 			// The file already declares exactly what the row holds: its bytes
 			// are the author's, and stay.
 			continue
 		}
 		file, literals := pulledAutomationFile(f, address, have, row)
+		file.Tags = tags
 		text, err := renderPulledAutomation(f, address, file, row)
 		if err != nil {
 			return nil, err
@@ -162,6 +171,7 @@ func pulledAutomationFile(f *folder, address string, have *automationFile, row *
 	if have == nil {
 		have = &automationFile{}
 	}
+	// The `tags` list is pullAutomation's.
 	out := &automationFile{}
 
 	if have.Name != nil || (full && automationNameFor(address) != row.Name) {

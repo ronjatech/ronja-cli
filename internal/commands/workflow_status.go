@@ -256,6 +256,10 @@ type remoteReport struct {
 	PipPackages *pipPackagesReport `json:"pipPackages,omitempty"`
 	// Settings names each setting a push would change, on the same terms.
 	Settings []string `json:"settings,omitempty"`
+	// TagsPending and Tags are the ronja.json `tags` list's answer
+	// (manifestTagStatus); nil Tags for a file with no key.
+	TagsPending bool       `json:"tagsPending,omitempty"`
+	Tags        *tagStatus `json:"tags,omitempty"`
 	// TargetUnknown reports that the row a push would WRITE TO could not be
 	// established — the draft lookup failed, so everything below was measured
 	// against the live row while the caller may well have a draft.
@@ -396,6 +400,7 @@ func remoteStatus(ctx context.Context, resolved *config.Resolved, f *folder) (*r
 	}
 	out.Checked = true
 	out.Lifecycle = wf.Lifecycle
+	out.Tags, out.TagsPending = manifestTagStatus(ctx, client, f, wf.ID, wf.Lifecycle)
 	// The WORKFLOW's page, not the draft's: this is the row the binding names
 	// and the one a reader means by "the workflow", whoever has a draft open.
 	pageURL := wf.URL
@@ -577,6 +582,7 @@ func printStatus(r *statusReport) {
 		} else if r.Remote.Lifecycle == api.LifecycleLive {
 			fmt.Fprintf(out, "    your draft: none (a push would open one)\n")
 		}
+		printTagStatus(out, "    ", r.Remote.Tags, "workflow")
 	}
 
 	if r.Remote.Drift != nil {

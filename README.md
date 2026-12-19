@@ -23,6 +23,7 @@ do for itself — an interactive browser sign-in — and then hands over:
 ronja login    # device flow through the browser
 ronja trust    # a short-lived trusted token beside it, for the person-only actions trust lifts
 ronja context       # instance + identity + the organization's policy and your own + how to load the credential + the live API index
+ronja docs <question>  # ask Ronja's documentation how to do something, in your own words
 ronja env           # export lines for RONJA_URL / RONJA_TOKEN — meant for eval
 ronja profile list  # which logins this machine holds
 ```
@@ -225,9 +226,11 @@ capability that does not exist, and each of these loops already does the folder
 sync, the declarations and the polling that people were otherwise hand-rolling
 over raw HTTP.
 
-Two commands make that HTTP half less unpleasant without describing any of it —
-`ronja api` (a request runner) and `ronja query` (read-only SQL). Both are
-below, and the doctrine that admits them is immediately below this.
+Three commands make that HTTP half less unpleasant without describing any of
+it — `ronja api` (a request runner), `ronja query` (read-only SQL) and
+`ronja script` (a Python script run once inside Ronja, sent from a file rather
+than escaped into JSON by hand). All three are below, and the doctrine that
+admits them is immediately below this.
 
 The exceptions are the six sync loops — `ronja wf` (workflows), `ronja app`
 (data apps), `ronja pipeline` (derived tables), `ronja automation` (automations),
@@ -301,6 +304,18 @@ checks, `--watch` sends no body, and `--json` prints the server's
 answer undecoded, so a field the API adds needs no change here. It is not a
 precedent for a list verb per resource.
 
+And one more is admitted by name, as an exception to "sync verbs yes, resource
+verbs no" and to "a subcommand that names a route is the wrapper this rules
+out": `ronja docs` asks Ronja's documentation a question (see
+[Asking the docs](#asking-the-docs-ronja-docs)). `ronja api /api/v2/docs/search`
+could do it, but an agent that is stuck guesses `ronja docs`, and the docs are
+how it learns every other route, so the one step that finds the rest has to be
+found without them. It names no resource of the organization: the pages are
+the same for every organization. It keeps the transport's bargain too: the
+question and `--page` are query parameters the server checks, and `--json`
+prints the server's answer undecoded. It is not a precedent for a command per
+route.
+
 One command sits outside the doctrine entirely rather than under it: `ronja
 update` is housekeeping of the binary itself, and touches no Ronja resource and
 no Ronja credential — see [Keeping it current](#keeping-it-current), which also
@@ -308,9 +323,9 @@ covers the once-a-day notice that tells you a newer release exists.
 
 ### Transport is not a wrapper
 
-`ronja api` and `ronja query` (both below) look at first glance like the wrapper
-this doctrine forbids. They are not, and the distinction is worth stating
-because it is what keeps the next command from being one.
+`ronja api`, `ronja query` and `ronja script` (all below) look at first glance
+like the wrapper this doctrine forbids. They are not, and the distinction is
+worth stating because it is what keeps the next command from being one.
 
 **What "no API wrapper" actually rules out is a subcommand per endpoint.** That
 is the thing that has to be extended for every new route, that is permanently
@@ -329,6 +344,10 @@ has one — so it drifts.
   file" is a shape a generic runner cannot give; and a failed query comes back
   as **HTTP 200** with an `error` field, so a generic runner exits *zero* on a
   query that never ran.
+- **`ronja script` earns a verb** for the same reasons, on the script run
+  route: a Python file escaped by hand into a JSON string, a run that outlasts
+  any request default and is named only in a response header, and a failed
+  script that answers **HTTP 200** with `status: "error"`.
 
 The flags added to `ronja api` since — `--jq`, `-F`, `-o`, `--retry`,
 `--wait-until` — pass the same test, and it is worth naming what the test
@@ -891,7 +910,8 @@ install the MSI silently.
 ### Running every program locally
 
 A run bound to an outpost passes through four programs: the server, the
-relay, the outpost and the joiner inside the run's batch job. One machine runs
+relay, the outpost and the joiner inside the run (its batch job, or the Python
+function). One machine runs
 all four, a Mac or Linux with Docker, each in a terminal of its own:
 
 ```bash
@@ -906,21 +926,30 @@ scripts/outpost-local.sh outpost --code <code>   # terminal 3: the debug outpost
   key), `RONJA_OUTPOST_RELAYS=http://host.docker.internal:<8300 + slot>` (the
   name the job in Docker dials the relay by) and
   `RONJA_AWS_PYTHON_LOCAL_BATCH_IMAGE=ronja-batch-job:s<slot>`. It builds that
-  image from `cdk/py-invoke/handler_s3_batch`, the cloud's job image; starts
-  the network helper (`ronja-netjoin-helper`: the image's `netjoin helper`,
-  privileged and seeing the machine's processes, its socket on the volume
-  `ronja-netjoin`, which only job containers mount, read-only), replacing a
-  running one only when its `netjoin` changed; removes this slot's ended job
+  image from `cdk/py-invoke/handler_s3_batch`, the cloud's job image, with
+  the outpost library and `netjoin`; removes this slot's ended job
   containers; and starts the test systems. Run it again after a change to the
-  image or `netjoin`, and after `scripts/dev-slot.sh` rewrites `.env.local`,
-  then restart the server and the relay: the keys are new. The image and the
-  relay's port are this slot's; the helper and the test systems are shared by
+  image, the library or `netjoin`, and after `scripts/dev-slot.sh` rewrites
+  `.env.local`, then restart the server and the relay: the keys are new. The
+  image and the relay's port are this slot's; the test systems are shared by
   every checkout on the machine.
-- **The server**, restarted, runs a bound run as the cloud does, with Docker
-  standing in for AWS Batch (`backend/platform/python/localbatch.go`): it starts
-  the job image with `AWS_BATCH_JOB_ID` set, so the job drops to its own user
-  before the author's code, as on Batch. Without the image setting it refuses a
-  bound run, naming `setup`.
+- **The server**, restarted, runs a bound run as the cloud does. A bound
+  workflow on dedicated compute runs with Docker standing in for AWS Batch
+  (`backend/platform/python/localbatch.go`): it starts the job image as the
+  network job definition does, with `AWS_BATCH_JOB_ID` set, so the job drops
+  to its own user before the author's code, and with the outpost library
+  preloaded, so the job joins in its own process. On Linux the job runs on the
+  machine's own network, as on Batch; on a Mac on Docker's, as Docker
+  Desktop's host network is its VM's. A machine that ran an earlier setup
+  still holds its privileged network helper and its volume: remove them once
+  with `docker rm -f ronja-netjoin-helper; docker volume rm ronja-netjoin`.
+  Without the image setting it refuses such a run, naming
+  `setup`. Any other bound run goes to the local Python function at
+  `RONJA_AWS_PYTHON_LOCAL_URL` (`scripts/dev-python-local.sh`), whose image must
+  be built from this checkout: an older one has no outpost library, and the run
+  fails. `scripts/dev-python-local.sh --restart` builds it from this checkout
+  and recreates the machine's one `py-invoker` container, which then serves
+  every slot's runs from this checkout.
 - **The debug outpost** (`cli/internal/outpost/devrun`) is the outpost's
   worker in the foreground, linked to this server, holding the local relay, and
   allowed to reach the test systems at this machine's own address. It prints
@@ -956,23 +985,19 @@ emulation" setting.
 
 **Logs.** The job's: `docker logs -f <container>` (`docker ps -a --filter
 label=ronja.batch.job`); an ended job's container stays until this slot's
-next `setup`. The helper's: `docker logs ronja-netjoin-helper`.
-
-**A machine whose own address is in Docker's ranges** (Docker Desktop's
-192.168.65.0/24, the bridges in 172.17.0.0/16 and up) cannot be the outpost's
-target: the join refuses the address as overlapping the job's own network,
-and says so. Use a machine on another network.
+next `setup`.
 
 **Starting over.** Remove the outpost in Ronja, delete
 `~/.ronja-outpost-dev-<port>`, and start the debug outpost with a new code.
-`scripts/outpost-local.sh down` stops the test systems and removes the helper
-and this slot's job containers; it keeps the keys and the volume
+`scripts/outpost-local.sh down` stops the test systems and removes this
+slot's job containers and a network helper container (and its volume
+`ronja-netjoin`) left from before bound jobs stopped asking it; it keeps the keys and the volume
 `ronja-batch-scratch`, where every slot's jobs keep their S3 cache (at most
 5 GB), and says how to remove it.
 
 **With no person.** After `setup`, Touchstone's `outpost/end-to-end` runs the
-four programs itself and checks a bound run reaches a UDP echo through the
-outpost; CI runs it on a pull request that changes outpost code
+four programs itself and checks, by the outpost's own trace, that a bound run
+reaches a UDP echo and a page by name through the outpost; CI runs it on a pull request that changes outpost code
 (`backend/testing/README.md`).
 
 ### The release signing keys
@@ -1527,7 +1552,7 @@ this class and stay fully scriptable; only Ronja's own auth is closed.
 An Admin or Super Admin can let a short-lived token take part of that list:
 inviting, resending and removing members, giving and taking roles, putting
 people in access groups and Spaces, giving groups features, people properties,
-adding guests and App User rules, and opening an app to guests. Everything else on the list, and anything added to it
+adding guests and apps to guest groups, and App User rules. Everything else on the list, and anything added to it
 later, still needs a person, and every role rule still applies.
 
 ```
@@ -2362,6 +2387,24 @@ round trip.
 | `-r`, `--raw` | With `--jq`, print string results unquoted. Refused without it. |
 | `--max-rows` | `maxRows` on the request. Omitted means the server's default cap; the server clamps anything above its ceiling. |
 | `--timeout` | How long to wait for the query, in seconds (`600`) or with a unit (`10m`). Default 2m; `0` waits as long as it takes; negative is refused. |
+| `--params` | `params` on the request: values for `$1`, `$2` … as a JSON array, parsed by `ronja db sql --params`'s parser (raw elements, so an integer keeps every digit). A value is a JSON scalar, or `{"embed": "<text>"}` (one `{"embedImage": "<file id>"}` per query), which the server embeds, billed to the token's person, and binds as the text of its 1024-number vector: `$1::FLOAT[1024]` in DuckDB, `::vector` inside `postgres_query`. |
+| `--attach` | `attach` on the request, `alias=secret-id`, repeatable (split on the first `=`; an alias twice is refused). Read the database's tables as `alias.table`, or hand it a query of its own with `postgres_query('alias', '<SQL>')`, which runs with the login's rights in a read-only transaction. The token needs `secrets:read`. A join refused because the query tier is busy is a 503 with `Retry-After`. |
+
+A ranked join: the distance is computed inside the database, so only ids and
+distances cross the join, and DuckDB filters on the Ronja table, sorts and cuts:
+
+```bash
+ronja query --attach sok=secret-abc --params '[{"embed": "experienced forklift driver"}]' "
+  SELECT c.name, c.office, h.d
+  FROM postgres_query('sok', 'SELECT candidate_id, embedding <=> ''' || \$1 || '''::vector AS d
+                              FROM candidate_vectors') h
+  JOIN {{ ref('table-candidates') }} c ON c.candidate_id = h.candidate_id
+  WHERE c.office = 'Värnamo'
+  ORDER BY h.d LIMIT 20"
+```
+
+Only an embedded value is spliced into `postgres_query`'s SQL; anything a
+person typed is filtered on outside it, as a bound value.
 
 `--jq` filters the *decoded* envelope re-encoded, not the raw response — by that
 point it is already a `QueryResult`. That is not a lossy round trip: the struct
@@ -2432,6 +2475,109 @@ sends no `tableHealth` prints nothing; `--json` / `--jq .tableHealth` carry the
 entries (`[]` when there are none, and each entry's `upstream` is `[]` too); an
 optional field the server left out (`buildFailing`, or an `upstream` item's
 `id`, `name`, `readable`, `since`, `lastBuiltAt`) is absent, never `null`.
+
+## Asking the docs (`ronja docs`)
+
+```
+ronja docs <question>
+ronja docs --page <page id> [--offset N]
+```
+
+Asks Ronja's documentation how to do something, in your own words, through
+`GET /api/v2/docs/search` (scope `data:read`). It searches the customer docs,
+the API guides and the built-in skill pages, the docs of the release the
+instance runs.
+
+```
+$ ronja docs run a workflow every night
+API guide · Automations › Triggers › Schedule
+/docs/api/guides/automations.md
+
+<the whole passage>
+
+… (at most five)
+
+API requests your credential may send (with ronja api):
+<at most ten requests, each with its method, path, summary, scope and fields>
+
+Ranked by meaning · docs of release <release>
+These are the nearest passages, not a guaranteed answer. …
+Read a whole page: ronja docs --page /docs/api/guides/automations.md
+```
+
+The words after `docs` are the question, so quotes are optional; at most 500
+characters. It prints at most 5 whole passages (at most 2 from one page), each
+with its source, page title, heading path and page id; then the API requests
+your own credential may send that match the question; then how the passages
+were ranked and the release the docs belong to, and the server's notes. The
+passages are the nearest ones, not a guaranteed answer. **Ranked by words**
+means meaning search is not available on that instance right now, and a note
+says why. When a passage is from a built-in skill page, the answer starts with
+how to read that page's in-app tool names over HTTP.
+
+`--page` reads a whole page by the id a passage shows, in parts of at most
+64 KiB; a longer page ends with the `--offset` that reads on. `--json` prints
+the server's answer as it is (`GET /api/v2/docs/search`, or
+`GET /api/v2/docs/page` with `--page`).
+
+A question and `--page` together, `--offset` without `--page`, and neither are
+errors before any request. A token without `data:read` gets the server's
+`403`; an unknown page id is the server's `400`, naming the id. An instance
+older than the docs routes answers `404`, which `ronja docs` names as such and
+points at `ronja api /llms.txt` instead.
+
+## Running a script (`ronja script`)
+
+```
+ronja script <file.py|-> [--param key=value]… [--pip pkg==version]… [--timeout d] [--json]
+```
+
+Runs a Python script once inside Ronja, as you, through `POST
+/api/v2/script/run`: the golden path for a quick check of an outside API with a
+stored secret, since the key stays stored in Ronja, never in your shell or the
+script's file. Build a workflow only for work
+that is saved, scheduled or re-run.
+
+```bash
+ronja script probe.py
+ronja script probe.py --param month=2026-10 --pip tabulate==0.9.0
+cat probe.py | ronja script -
+```
+
+The file is sent byte for byte as `code`. A secret is named in the code with
+`{{ secret('<secret id>', '<field>') }}` (there is no flag for it), a table with
+`{{ ref('<table id>') }}`. `--param` fills the route's `inputs` with strings the
+script reads with `tools.getVariable(name)`; `--pip` fills `pipPackages`.
+
+| Stream | Carries |
+|---|---|
+| stderr, at once | `Running exec-… — if you stop waiting, it carries on: ronja api /api/v2/exec-run/exec-…`, the moment the server names the run |
+| stdout | the script's `result` verbatim (a trailing newline added if it lacks one); with `--json`, the whole response with its leading spaces dropped |
+| stderr, at the end | the script's `log`, one `warning:` line per warning, `Saved <name> — ronja api <downloadPath> -o <name>` per saved file, `Not saved:` per unsaved file, `Wrote table` per table written |
+
+Exit 0 on `status: "done"`; 1 on `status: "error"` (with `error: <the script's
+error>`, under `--json` too), on a refusal (the body and `HTTP <status> POST
+/api/v2/script/run`, as `ronja api` prints them; a `429` included), and on a
+wait cut short. There is no default deadline: Ronja stops a run at one hour,
+and `--timeout` bounds the wait.
+
+**The script is never sent twice**, because a run that started may have written
+tables. A wait cut short says what is known instead:
+
+- the script never reached Ronja (a refused connection, a failed lookup):
+  nothing ran, so it is safe to run again; when `--timeout` ran out before the
+  script was sent, raise it;
+- stopped by you (Ctrl-C or `--timeout`) after the run was named: it carries on
+  in Ronja, its files and table writes land, its answer is lost; read its
+  status with the command printed, and don't run it again;
+- the answer ended without its JSON (a server restart or a dropped connection):
+  the run may still finish or be failed as interrupted; read its status first;
+- cut before the server named the run: it may have started; before running it
+  again, have an Admin look for it once it finishes in the audit log
+  (`ronja api '/api/v2/audit?targetType=script'`, which only an Admin can read);
+- an answer that names no run and is not JSON (a proxy or sign-in page): not
+  Ronja's, but the script may have reached Ronja, so look in the audit log the
+  same way.
 
 ## Managed databases (`ronja db`)
 
@@ -2969,7 +3115,8 @@ why the third one exists:
   (a workflow or a data app; `""` clears it), `useDedicatedCompute` (a Python
   workflow: runs of up to 4 hours with 30 GB of memory instead of the shared
   pool) and `serverDataOnly` (a data app: its browser code gets data only
-  through its server functions, required before the app opens to guests).
+  through its server functions, required before an Admin adds the app to a
+  guest group).
   Absent leaves the row's value alone; a value makes the row match. `wf clone`
   and `app clone` write all of them from the row, and `pull` updates the ones
   a folder has. `push` sends them on the create, patches them on the draft
@@ -2986,8 +3133,8 @@ why the third one exists:
   in the same edit, and push, propose and `sync` refuse it below 10.
 
   A data app's **Folder list**, `allowedFolders`, is a setting of its own:
-  `[{"folder": "Uploads", "role": "upload"}]`, role `read` or `upload` for the
-  app's guests and `server` for its own code. Each `folder` names a whole
+  `[{"folder": "Uploads", "role": "add"}]`, role `read` (the app reads files
+  there) or `add` (it also saves files there). Each `folder` names a whole
   Folder as Ronja's naming rule reads it, in the stack's feature: its name
   there (`"Uploads"`), a feature's address (`"Sales:/"`) or its id; a path
   inside a Folder (`"Uploads/2026"`) is refused, naming the Folder. It is sent
@@ -5557,7 +5704,7 @@ derived table.
 
 It also carries the **documentation** for those tables, in an opt-in header in
 each `.sql` file, and for tables it does *not* build — integration, foundation,
-dynamic, workflow-written — in a committed `tables/<alias>.json` sidecar. See
+dynamic — in a committed `tables/<alias>.json` sidecar. See
 **Documentation** below. A table's **health checks** live beside its SQL in
 `checks/<stem>.json` — see **Health checks** below.
 
@@ -5738,7 +5885,7 @@ ids in its SQL belong to that organization, and only re-pointing them fixes it.
 | Verb | Does | Flags worth knowing |
 |---|---|---|
 | `init` | writes `ronja.json` + `.ronja/`. Creates nothing server-side — each table comes into existence on the first push of its file | `--feature` (a push refuses without one), `--title` |
-| `clone` | writes one `.sql` per **derived** table, one `metrics/<name>.json` per **metric** and one `checks/<stem>.json` per table with enabled health checks, plus manifest, lock and baseline. Prefers your own open draft over live. Creates nothing server-side; the directory must be empty or absent | — |
+| `clone` | writes one `.sql` per **derived** table, one `metrics/<name>.json` per **metric** and one `checks/<stem>.json` per table with enabled health checks, one `tables/<stem>.json` per table with tags (**Tags**), plus manifest, lock and baseline. Prefers your own open draft over live. Creates nothing server-side; the directory must be empty or absent | — |
 | `status` | local changes, per-table build health, open drafts and their verdicts, drift since the last sync, and per checks file the health checks a push would write, pending publish, changed in the app, orphaned, silenced or refused (a kind change). Read-only — not even a checkout. **Exits non-zero on drift *and* on "not checked"** (see below) | `--json` |
 | `push [paths...]` | per changed file: create → resume/check out your draft → write SQL + derived inputs → sync → build → **documentation** → verdict and confidence report. Then, in passes of their own, each `tables/*.json` docs sidecar, each `metrics/*.json` definition and each `checks/*.json` list of health checks | `--force`, `--force-verified-metric`, `--prune` |
 | `publish [paths...]` | per staged draft: commit onto the table or the metric, or submit it for review; a committed table's `checks/` file is applied right after the commit — with no `--prune` or `--force`, so drift or orphans found then are reported (non-zero, the commit standing) and left for a `push` after the commit has landed. A committed metric definition change re-fingerprints, so the report says the metric now reads *verified · review pending* | `--no-request-review`, `--overwrite-remote` |
@@ -5994,7 +6141,10 @@ machinery. The drift guard canonicalises `{{ ref }}` markers and nothing else.
 
 **2. A committed docs sidecar**, `tables/<alias>.json`, for the tables this
 folder does **not** build — integration, foundation, dynamic, workflow-written.
-Those are where column prose matters most and they have no folder anywhere:
+A table your own workflow writes is described in that workflow's code, with
+`description` and `columns` on the write; use a sidecar there only for text that
+must change without a run, since text pushed from a sidecar counts as a person's
+and the workflow's never replaces it:
 
 ```json
 {
@@ -6011,8 +6161,8 @@ kind `table`, which each stack's `bind` map points at the id *that* organization
 uses — so one committed folder documents the right rows in every environment it
 deploys to, and `ronja bind` reconciles the names. A literal `table-…` id is
 accepted too, exactly as everywhere else in the alias layer, and means the
-folder only ever works against the organization that minted it. Two keys and no
-more: unknown keys are an **error**, because a dropped key is the failure this
+folder only ever works against the organization that minted it. Three keys and
+no more (`description`, `columns`, `tags`): unknown keys are an **error**, because a dropped key is the failure this
 whole loop exists to remove — the file says one thing, the row keeps another,
 and nothing reports a difference.
 
@@ -6021,7 +6171,9 @@ because everything such a loop would need is already here: one manifest, one
 bind map, one lock, one tree walk. The two carriers cannot fight over one table:
 a sidecar naming a table this folder *builds* is refused, and the check is on the
 id it resolves to rather than on its name — a sidecar called after a literal
-`table-…` id, or an alias bound to one, collides with no filename at all.
+`table-…` id, or an alias bound to one, collides with no filename at all. The
+one exception is a tags-only `tables/<stem>.json` beside its `.sql` file (see
+[Tags](#tags--tags-in-every-resource-file)).
 
 **Three-state, both carriers.** A column you do not name is **unmanaged**: the
 push sends nothing for it and the row keeps whatever it says, so a file may
@@ -6121,7 +6273,8 @@ exempt. When it does not, the content baseline is left as `push` left it and the
 file stays unsynced; banking it would let the next bare push skip it for ever,
 with the committed header and the row disagreeing in silence. A sidecar that
 cannot be parsed, whose alias nothing binds, or which names a table **this folder
-builds** — one table, one carrier — is refused **before any request** and named;
+builds** — one table, one carrier; a tags-only `tables/<stem>.json` beside its
+`.sql` file is the exception — is refused **before any request** and named;
 the loop may only ever ask about names the folder already declares, never browse
 the organization for a table with a similar name. A sidecar that declares
 **nothing** (an empty `{}`, or a placeholder somebody committed and has not
@@ -6272,121 +6425,226 @@ kind and there will not be one — a metric alias is spelled `{"kind": "table"}`
 for the reason `allowedMetricIDs` is above. The mistake surfaces at push, by
 name, which is where it can be acted on.
 
-#### Tags — `"tags"` in the metric file
+#### Tags — `"tags"` in every resource file
 
-`"tags": ["Finance", "Sales"]` is the folder's claim about the metric's tags,
-three-state like `description`: **absent** means the folder does not manage
-them (a push never reads or writes a tag), a **list** is the names the folder
-asserts, and **`[]`** asserts none. Names are trimmed and otherwise kept as
-spelled; every comparison is the server's, `lower(trim())`, so `finance` in the
-file is satisfied by a `Finance` tag. The parse refuses a non-string, a blank
-name, a name over **64 bytes** (bytes, as the server counts — 33 `ö`s are over),
-more than 20 names, and two names that fold together.
+Every file that holds a resource's description can list its tags. The list
+holds tag **names**, because a tag's id differs between organizations:
 
-**Tags are not drafted.** A tag sits on the LIVE metric, so a push reconciles
-it with one `PATCH /api/v2/tag/of/table/<metric id>` — no checkout, no build, no
-publish — and the tag half is independent of the recipe in both directions: an
-up-to-date definition, a drift refusal or a failed build never skips it, and a
-tag refusal never fails the recipe. `publish` and `discard` do not touch tags. A
-tag-only edit makes the push not up to date, so `ronja sync apply` deploys it;
-it is also kept out of the recipe fingerprint, so it never stages a draft.
+| File | Resource |
+|---|---|
+| `ronja.json` of a workflow or data app | the workflow or app |
+| an automation's or Agent's `<name>.json` | the automation or Agent |
+| `metrics/<name>.json` | the metric |
+| `tables/<alias>.json`, for a table the folder does not build | the table, beside its `description` and `columns` |
+| `tables/<stem>.json`, beside `<stem>.sql` | the table that `.sql` file builds; this file holds **only** `tags` |
 
-**The folder asserts its names, following tag ids.** The lock records
-`tagsApplied: [{id, name}]` — what this folder last put there — beside the
-recipe fingerprints (in the committed lock on a named stack, in
-`.ronja/state.json` on a legacy folder, and carried into the lock when the
-folder is named). From that, one predicate that `push` and `status` share:
+A module's, pipeline's or database folder's `ronja.json` refuses the key: there
+is nothing to tag.
 
-- a name the file lists that the metric does not hold is **added** — including
-  one a colleague **removed** in the web app. The folder wins, and the push says
-  `tags: +Sales`;
+`"tags": ["Finance", "Sales"]` is three-state like `description`: **absent**
+means the folder does not manage them (a push never reads or writes a tag), a
+**list** is the names the folder asserts, and **`[]`** asserts none. Names are
+trimmed and otherwise kept as spelled; every comparison is the server's,
+`lower(trim())`, so `finance` in the file is satisfied by a `Finance` tag. The
+parse refuses a non-string, a blank name, a name over **64 bytes** (bytes, as
+the server counts — 33 `ö`s are over), more than 20 names, two names that fold
+together, and `"tags": null` in every file kind (write `[]` for none, or leave
+the key out). A name shaped like a Ronja id (`tag-…`) is refused by the
+server, and the push names the file; a tag already on the resource is never
+sent, so an old tag named like an id still works.
+
+What a push does with one tag:
+
+| The file's list | Named before (the record) | On the resource | The push |
+|---|---|---|---|
+| no `tags` key | anything | anything | nothing |
+| `["Finance"]` | — | — | adds Finance, records it |
+| `["Finance"]` | Finance | Finance | nothing |
+| `["Finance"]` | Finance | — (removed in Ronja since) | adds nothing, fails naming the file |
+| Finance deleted from it | Finance | Finance, whoever set it | removes Finance |
+| never had Sales | — | Sales | keeps Sales |
+| `[]` | Finance | Finance, Sales | removes Finance, keeps Sales |
+
+**Tags are not drafted.** A tag sits on the LIVE resource, so a push reconciles
+it with one `PATCH /api/v2/tag/of/<kind>/<id>` — no checkout, no build, no
+publish, and a tag change never drafts or rebuilds a table. `publish` and
+`discard` do not touch tags, except a workflow's or app's first publish (below).
+A tag-only edit makes the push not up to date, so `ronja sync apply` deploys it.
+
+**The folder asserts its names, following tag ids.** The record is
+`tagsApplied: [{id, name}]` — what this folder's list last put there: on the
+resource's own entry in the lock for a workflow, app, automation, Agent or
+metric, and on the folder's entry for a table file, keyed by the file's path.
+A workflow's or app's record names the row it was taken against
+(`tagsAppliedTo`), so a record for another row answers nothing.
+On a named stack it is in the committed lock (and the folder's records in
+Ronja); a folder with no named stack keeps it in `.ronja/state.json`, carried
+into the lock when a stack is named. From that, one predicate that `push` and
+`status` share:
+
+- a name the file lists that the resource does not hold, and the record does
+  not name, is **added**, and the push says `tags: +Sales`;
+- a recorded name the file still lists, whose tag is gone from the resource,
+  was **removed in Ronja** since the last push (or the tag was deleted from the
+  catalog). That is **drift**, as a description changed in the app is: the push
+  leaves it off, sends the file's other tag changes, and ends `failed`, naming
+  the file and both ways to settle it; the code still lands. The record keeps
+  the entry, so every push says the same until the name is deleted from the
+  file or a pull (`ronja sync pull`, or the folder's own `pull`) takes the
+  removal in;
 - a recorded tag the file no longer lists is **removed, by id** — so a tag
   renamed since is still found;
 - a tag a colleague **added** in the web app is never touched, and never makes
   the folder pending;
 - a tag an admin **renamed** in the web app is **kept**: the recorded id still
-  on the metric satisfies the file's old name, so nothing is reverted and the
+  on the resource satisfies the file's old name, so nothing is reverted and the
   old name is never re-minted beside the new one. `status` says
   `renamed in the web app: Fin → Finance — update the file`;
-- with **no record** (a legacy folder's first push, a rebind, a folder's first
-  `tags` key) the reconcile is **additive only**: nothing here can tell the
-  folder's tags from anybody else's.
+- with **no record** (a first `tags` key, a rebind, a fresh checkout of a folder
+  with no named stack) the push **only adds**: nothing here can tell the
+  folder's tags from anybody else's. A folder with no named stack says so once:
+  its record is local state, so a name deleted elsewhere is not removed here.
 
-A direct name match wins over a renamed record: when the metric carries a tag
+A direct name match wins over a renamed record: when the resource carries a tag
 spelled as the file's name, that tag is the one recorded, and a recorded tag an
-admin renamed away from it is no longer this folder's — it is **kept on the
-metric, never removed**, like any tag the web app put there.
+admin renamed away from it is kept, like any tag the web app put there.
 
 Push output is `Tags: +Sales −Operations`, one `created tag "Finanace"` note per
 name the push minted into the organization's catalog (so a typo is seen the
 first time it lands), and a note for a recorded tag already gone when the PATCH
-ran. `status` adds a `tags:` line per tagged file: in place, what a push would
-change, a rename, or a refusal. A pending tag change is local work in `ronja
-sync status`, never drift.
+ran.
 
-**Archived or hidden metrics are skipped** — reported `skipped_archived`, not
-pending, never redeployed by `sync apply`. An admin can still tag them in the
-web app.
+**When.** At `push`, on the live resource, once the resource's own write is
+decided. Per kind:
 
-**The cap is the only refusal recorded, because it is the same for every
-caller.** A change that would leave the metric over 20 tags — counting the
-ones added in the web app — is refused by the server with code `tag_limit`. It
-is reported as the tag half's `refused` outcome and recorded as
-`tagsRefused: {fileTagsHash, reason}`: while the file's tag list is unchanged
-the metric is not tag-pending and the request is not re-sent, so `sync apply`
-cannot loop on it. A recorded cap refusal stays until the file's tags change or
-`ronja pipeline push --retry-tags` asks again — nothing re-checks it when a tag
-is removed in the web app, so `--retry-tags` is the way out once there is room.
-It does not fail the push or the folder's `sync apply` verdict. The cap is
-recorded even when a colleague's concurrent add is what tipped it over: the
-server checks it under its lock. It is not purely the file's fault, which is
-why the flag exists.
+- a **workflow's, app's, automation's or Agent's** tags are written once its
+  push lands: a push refused (drift, validation, a dropped binding) writes no
+  tag, and its `--json` carries no `tags`;
+- a **metric's or table file's** tags apply before its drift refusal, as its
+  description did: the tag half is independent of the definition in both
+  directions;
+- a **workflow or app that is not live** waits, for everyone, admins included:
+  only a live one is one a member can see, so a member's write would be
+  refused. The outcome is `waiting`, with a reason naming why: never published
+  (`ronja wf publish` / `ronja app publish`, or `sync apply`'s publish, writes
+  them right after the first publish; a first publish sent for review or made
+  in the app leaves them to the next push once it is live), archived, in
+  review, or otherwise not live;
+- an **automation folder with no named stack** refuses a `tags` key, naming the
+  file, in `status` and the dry run as in the push: it keeps no record, so a
+  deleted name could never be removed. Name a stack with `--stack`.
+
+**A built table's tags** go in `tables/<stem>.json` beside `<stem>.sql`
+(`tables/orders.json` beside `orders.sql`): its description stays in the
+`-- @table` header, drafted with the SQL; its tags are not drafted. The file is
+tied to its `.sql` file by name with no network, as a checks file is — a stem
+two `.sql` files share is refused — and applied after the SQL pass, so a table
+the same push creates gets its tags (when the push does not create it, refused
+or failed, the file's outcome is `waiting`); the dry run lists every tag as
+added for such a table, and naming `<stem>.sql` on a push names this file too. A
+`description` or `columns` in it is refused, pointing to the header. Naming a
+built table any other way (its id, or an alias bound to it) stays refused, so
+one table has one list. On a rename the file moves with its
+`.sql` file (a `moved` entry whose `tables/<old>.json` is left behind is
+refused) and its record is re-keyed. A `tables/` file's tags count as a write
+in the folder's write check, as its description does: a table outside the
+folder's feature or repository needs a write-capable binding in the stack.
+
+**Status.** `status`, `sync status` and the dry run a proposal is made from
+name each change, `tags: +Finance −Sales`, for every kind. A list edit made in
+the folder is local work in `ronja sync status`; a tag removed in Ronja since
+the last push is drift: `status` reports `tags.state: "drifted"` with the names
+in `tags.drifted`, `sync status` lists it under remote as `<path> (tags: Sales
+removed in Ronja since the last push)`, and the dry run's unit keeps the action
+its code decides, its line adding `Sales removed in Ronja since the last push:
+left off`, so a proposal is not refused over a label. A workflow or app that is
+not live reads `waiting`, with the reason; a pending change over the 20-tag
+limit carries `tags.reason` (`over the 20-tag limit: …`), and its status and
+dry-run lines end ` — not sent: <reason>`. A tag read that failed is `not
+checked`. A proposal keeps the tag line also when it says your open draft will
+be discarded. A classic (not adopted) workflow or app folder's
+dry run does not compare tags: its unit is an update either way, and the tag
+change shows in `status`. **Archived or hidden metrics and tables are
+skipped** — reported `skipped_archived`, never redeployed by `sync apply`.
+
+**A list that would pass 20 tags.** The push reads the resource's tags before
+it writes, so it sees this itself — counting the ones added in the web app —
+says so naming the file, and sends nothing. Nothing is recorded: the next push
+asks again, and works as soon as there is room.
 
 **Every other failure is never recorded, fails the push, and is retried by the
-next one.** Each is a fact about the caller or the deploy rather than the file,
-and recording it in the committed lock would stop every colleague's push — and
-this one's, after the fix — from ever trying again:
+next one** (drift, above, is not retried: it waits to be settled). Each is a
+fact about the caller or the deploy rather than the file, and recording it in
+the committed lock would stop every colleague's push — and this one's, after
+the fix — from ever trying again:
 
-- a role that may not change tags ("your role can't change tags");
-- a metric this caller cannot see ("you can't see this metric");
+- a role that may not change tags ("your role can't change tags") — tagging
+  takes the user role, on a resource the caller can see;
+- a resource this caller cannot see ("you can't see this metric");
 - a token whose scope does not cover tags ("this token's scope doesn't allow
   write on tags — use a token with data:write");
 - an organization whose Ronja has no tag route yet, a 404 or 405 ("this
   organization's Ronja doesn't have tag support yet — push again after it's
   updated");
-- any other 400 (a tag deleted mid-merge), a 5xx or a dropped connection, and a
+- a name shaped like an id, any other 400, a 5xx or a dropped connection, and a
   rename race that repeats.
 
 These are the tag half's `failed` outcome, printed as **Tags: NOT applied**. A
-`failed` tag half makes the push exit non-zero and not up to date; `status`
-reports a read that failed this way as `not checked`. In `ronja sync apply` it
-does not hold the folder's SQL hostage — tags are not drafted, so the staged
-SQL is still published, on the health-checks precedent — and the folder's
-verdict is `tags_not_applied` (`unknown` when the tag write got no answer and
-may have landed), which still makes the run exit non-zero. A rename race is the
-server refusing the PATCH because an admin renamed a tag this push was removing
-to a name it was adding, between the push's read and its write: the push
-re-reads and re-plans **once**, and only a second race in a row is `failed`.
+failed tag never holds back code: the resource is still published, and the push
+exits non-zero. In `ronja sync apply` the folder's code is still published —
+tags are not drafted — and the folder's verdict is `tags_not_applied`
+(`unknown` when the tag write got no answer and may have landed), which still
+makes the run exit non-zero. In a change list's deploy the tags are written as
+the approver, on the token the server makes for that approval. A rename race is
+the server refusing the PATCH because an admin renamed a tag this push was
+removing to a name it was adding, between the push's read and its write: the
+push re-reads and re-plans **once**, and only a second race in a row is
+`failed`.
 
-**Clone** writes each metric's tags into its file and records them as applied,
-so the clone reads as clean. A metric with no tags gets no key. A tag read that
-fails gets no key and a note on stderr — never `[]`, which would assert no tags
-and strip every one on the next push.
+**Clone and pull.** `clone` writes each resource's tags into its file and
+records them, so the clone reads as clean; a resource with no tags gets no key,
+and a built table gets a `tables/<stem>.json` only when it has tags. A tag read
+that fails gets no key and a note on stderr — never `[]`, which would assert no
+tags and strip every one on the next push. `import` does the same for every
+folder kind it writes. `pull` takes the live tags into a file that has a list
+(a file with none stays without one), records them, and writes no tag. A name
+removed in Ronja since the last push leaves the file and the record at every
+pull, also where the pull keeps the folder's own changes: a table file holding
+undeployed prose (whose list it otherwise leaves as it is), a metric file
+changed locally, and a workflow's or app's `ronja.json`.
 
-⚠️ **Version skew.** The `PATCH` route and this key ship together, in the first
-release after v0.32.0. Against an older organization, the tag half fails with
-"this organization's Ronja doesn't have tag support yet — push again after it's
-updated": never recorded, so the first push after the organization updates
-applies it, and never holding back the folder's SQL in `sync apply`. An older
-CLI meeting a folder whose metric files
-carry `"tags"` refuses the whole metric file as an unknown key — run
-`ronja update` (see [Keeping it current](#keeping-it-current)).
+⚠️ **Version skew.** An older CLI refuses a `tables/<stem>.json` beside a built
+table ("not a table this folder can name here"), and its push exits with an
+error naming the file, after the SQL is pushed; it keeps a workflow's or app's
+`tags` key and does nothing with it, and refuses the key in an automation's or
+Agent's file. A folder whose files list tags needs everyone who pushes it on
+this release — run `ronja update` (see [Keeping it current](#keeping-it-current)).
+So does a folder cloned or imported from tagged resources, without anyone
+choosing tags: `clone` and `import` write the lists (and a built table's
+`tables/<stem>.json`), which an older CLI refuses.
+An older CLI that rewrites a folder's records in Ronja may drop the tag record,
+and one that rewrites `.ronja/state.json` drops a folder with no named stack's
+record (it keeps no key it does not know); the next push then only adds.
+A change list is checked and deployed by the `ronja` bundled with Ronja, not
+yours: a proposal made with an older `ronja` leaves out a workflow's or app's
+tag change, and the check refuses it, so propose with a current `ronja`. A
+unit approved as unchanged whose tags differ at the deploy re-plans as an
+update, and the deploy is refused rather than writing them.
+A metric over 20 tags whose lock holds an earlier CLI's recorded refusal
+(`tagsRefused`) was green; now the refusal is ignored, `status` says `over the
+20-tag limit`, every push fails naming the file, and `sync apply` ends
+`tags_not_applied`, until the file lists fewer or room is made in the web app.
+`tags.outcome: "refused"` and `tags.state: "refused"` no longer occur.
 
 **Stated limits.** A tag assignment carries no author, so removing a name from
-the file removes it for everyone who also chose it. A push's tags land in the
-Space its stack records, or the organization's default Space for a stack that
-records none. Tables, workflows, apps and modules have no
-`tags` key yet.
+a list removes it for everyone who also chose it, and two folders that list one
+tag on one table take it off each other's. A deploy from a change list can add a
+tag a file names for the first time, though someone removed it after the list
+was proposed. A push's tags
+land in the Space its stack records, or the organization's default Space for a
+stack that records none. Features, notes, secrets, MCP servers and mailboxes
+have no repository file, so their tags are set in the app, by an Agent or over
+the API.
 
 ### Health checks — `checks/<stem>.json`
 
@@ -7008,7 +7266,7 @@ automation; a `removed` entry stops managing it without deleting or pausing it
 
 A **module** is a versioned, named Python package that workflows *import* instead
 of copying helper files between folders. It exists because the copying already
-failed in production: three EMAB workflows shared a `tracker.py` kept in sync by
+failed in production: three workflows of one organization shared a `tracker.py` kept in sync by
 a push script's `cp`, and cloning them today yields three *different* files —
 29,351 / 28,501 / 37,108 bytes, three distinct sha256s, with a function present
 in one copy and missing from another. Nothing server-side could see that three
@@ -7022,7 +7280,7 @@ report vocabulary. `ronja mod` is an alias.
 ### The folder
 
 ```
-emab-tracker/
+shared-tracker/
   ronja.json          kind: "module", the package name, the title, the bindings
   ronja.lock.json     what deploys recorded: the module id, the head version
   .ronja/state.json   this checkout's sync baseline (git-ignored, never committed)
@@ -7292,7 +7550,7 @@ count could not be taken", and there is nothing to say about either.
 A workflow that imports a module carries only the marker, in import position:
 
 ```python
-from {{ module('module-abc123') }} import tracker   # → from emab_tracker import tracker
+from {{ module('module-abc123') }} import tracker   # → from shared_tracker import tracker
 ```
 
 `ronja wf clone` of a consumer is exactly as it was; module sources never appear
@@ -8160,13 +8418,13 @@ prints, so the preview and the run cannot disagree about what apply will attempt
 | `name_taken` | under `--allow-create`, the target feature already holds a live workflow, app, module, automation or saved Agent of this unit's kind and name, so the create would twin it. The refusal names the row: record its id for the stack in `ronja.lock.json` (`"workflowID"`, `"dataAppID"`, `"moduleID"`, the automation file's `"automationID"`, or the Agent file's `"agents": {"<file>.json": {"agentID": …}}`) and apply again to adopt it, or rename one of the two |
 | `space_mismatch`, `bind_space_mismatch`, `address_space_mismatch` | a stack that declares a Space would deploy outside it — see "Two stacks of one organization: a Dev Space and Main" |
 | `space_header_unsupported`, `space_unavailable`, `space_not_selectable` | `unknown`: the CLI cannot act in the Space a folder's stack records — the instance does not honour the Space header, the person cannot enter the Space, or the credential is an organization API token — see "A stack's requests carry its Space" |
-| `lookup_failed` | `unknown`, in a dry run: a read the preview needs for a workflow, data-app or module folder (its row, its files, its open draft, its version history) did not answer, so nothing can say what the apply would do. Run it again |
+| `lookup_failed` | `unknown`, in a dry run: a read the preview needs for a workflow, data-app or module folder (its row, its files, its open draft, its version history), or an Agent folder's live Agent whose Folder roles it must say, did not answer, so nothing can say what the apply would do. Run it again |
 | `address_applies_later` | under `--allow-create`, a folder names (by address, or an Agent file by path) a row this run creates in a LATER group — a workflow naming a new Agent, an Agent naming a new app. By the time the row exists the folder has run, so it is refused while planning, naming both: "<folder> names <row>, which this run creates after workflows: deploy <row> first, then add the reference". Only the referencing folder is refused; a fresh stack converges in two applies. Every kind, not only Agents: before, such a folder failed at write after earlier groups had written |
 | `managed_create_needs_feature_write` | an Agent file with no Agent yet, when `GET /managed`'s `canWrite` says the caller may not write the feature (a member in a shared feature). The server would refuse the create with the coded 403 of the same name, which is also what a deploy that gets past the plan reports. Never a proposal: an Admin or a maintainer of the feature deploys it |
 | `needs_decision` | dry run and `propose` only: a change to a live saved Agent that `GET /agent/:id`'s `canDecideChange` says the caller cannot take live (anyone but an admin, a private owner or a maintainer; under the self-approval policy, anyone but an admin). The real apply finds out at the commit, discards the draft its PUT started, and refuses the unit |
 | `cannot_tell` | dry run and `propose` only: an Agent create or change the server gave no `canWrite` / `canDecideChange` for (an older server, or a check that failed). `sync apply` lets the server decide |
 | `kind_not_recorded` | `GET /managed`'s `kinds` lacks the folder's kind, or is absent (an older Ronja): nothing a create made would be found again, so nothing is written. Update Ronja |
-| `address_conflict` | the folder's `moved` / `removed` cannot be applied to this stack: an old file still on disk, a removed file still on disk, both ends of a move already bound, a table moved without its `checks/<stem>.json`, or `moved` below format 5. A folder that could not be READ while evaluating them is `unreadable` instead |
+| `address_conflict` | the folder's `moved` / `removed` cannot be applied to this stack: an old file still on disk, a removed file still on disk, both ends of a move already bound, a table moved without its `checks/<stem>.json` or `tables/<stem>.json`, or `moved` below format 5. A folder that could not be READ while evaluating them is `unreadable` instead |
 
 **Dependency order, and a fresh stack in one apply** (`sync_apply_order.go`).
 Every folder is PLANNED first; then the folders run in this order,
@@ -8413,7 +8671,8 @@ out, the folder is compared with the **live** row — files, and every piece of
 metadata the push writes (title, entrypoint, declared parameters, declared
 Python packages (`pipPackages`), declared calendar, a runtime upgrade, the `description` and
 `useDedicatedCompute` settings; a data app's title, `access`, `description` and `serverDataOnly`; a module's
-package name and title). When live already
+package name and title). Tags are not in it: they are not drafted, and the push
+reconciles them on the live row either way. When live already
 holds it, the push ends there: no checkout, no file write, no patch, no validate
 (a candidate save that is not going to happen — `sync check` is the verb that
 verifies an unchanged tree's references), and the folder reports `nothing to
@@ -8651,6 +8910,18 @@ instance did not answer, since the write may have landed:
 
 A `create` unit whose outcome is `applied` also carries **`id`**: the row it
 made, as an `update` unit's names the row it wrote. A Folder unit carries none.
+
+A real apply of a pipeline folder lists its docs and checks files as `update`
+units too (`refuse` for a file it refuses as it stands; never `unchanged`, which
+only the dry run's comparison with live can tell), from the dry run's own listing,
+a removed checks file included, so a folder refused once it is planned, before it
+writes, reports them `not_attempted`. A docs file is `applied` once its write
+landed or the table already said it, and `refused` with the server's reason when
+it was refused. A checks file is `applied` only when every one of its checks is
+in place, `refused` with its reason when a check failed and the server answered,
+and `not_attempted` with why when its checks wait on the table's first build or
+on a review (a later `ronja pipeline push` applies them); one that got no answer
+takes its outcome from the folder's verdict, never from the SQL beside it.
 
 ## Asking for approval: `ronja propose`
 
@@ -8964,18 +9235,20 @@ What it does:
    Folder role its live definition does not, `folderRoles: [{folder,
    folderID, feature, role, literal}]`, which the person approving sees as
    one fact per role, and which the deploy is held to: a role the plan does
-   not show is refused before anything is written. An automation's or data
-   app's are the entries of its `allowedFolders` the live list does not
-   cover, as the file names them (`feature` the stack's for a name, absent
-   for an address or an id; no `folderID`), every entry when the live list
-   can't be read. A workflow's are what `POST /workflow/validate` forecasts
-   publishing its code gives beside the live workflow: `read` for a
-   `{{ file('Inbox', 'read') }}` marker and `add` for a save, on the Folder
-   the grant lands on (`folderID`, and `folder` as the read names it), with
-   `literal` where the code names that Folder otherwise (`Reports/2026` for
-   add on Reports). A unit held back only by your own open draft (`draft_open`)
-   reports its roles too, since propose lets it through. An instance too old
-   to forecast a workflow's leaves the folder `unknown`, `no_folder_roles`.
+   not show is refused before anything is written. An automation's, saved
+   Agent's or data app's are the entries of its `allowedFolders` the live
+   list does not cover, as the file names them (`feature` the stack's for a
+   name, absent for an address or an id; no `folderID`), every entry when an
+   automation's or app's live list can't be read; a live Agent that can't be
+   read leaves the folder `unknown`, `lookup_failed`. A workflow's are what
+   `POST /workflow/validate` forecasts publishing its code gives beside the
+   live workflow: `read` for a `{{ file('Inbox', 'read') }}` marker and `add`
+   for a save, on the Folder the grant lands on (`folderID`, and `folder` as
+   the read names it), with `literal` where the code names that Folder
+   otherwise (`Reports/2026` for add on Reports). A unit held back only by
+   your own open draft (`draft_open`) reports its roles too, since propose
+   lets it through. An instance too old to forecast a workflow's leaves the
+   folder `unknown`, `no_folder_roles`.
 4. **Waits for Ronja's deploy to check it**, up to a minute. Before the list
    is stored, Ronja plans the uploaded copy with the `ronja` its deploy runs,
    as your credential and writing nothing, and stores the list only when that
@@ -9214,7 +9487,7 @@ before any edit:
 
 | `from` | `to` | outcome |
 |---|---|---|
-| bound | not bound | re-key: everything recorded under the path moves — id, live/meta fingerprints, automation anchor, tags, recorded name, and a table's `checks/<stem>.json` entry |
+| bound | not bound | re-key: everything recorded under the path moves — id, live/meta fingerprints, automation anchor, tags, recorded name, and a table's `checks/<stem>.json` and `tables/<stem>.json` entries |
 | bound | bound | refused (`address_conflict`): one address, two rows |
 | not bound | either | no-op — already applied on this stack, or never created here |
 | still a file on disk | — | refused as ambiguous, whatever the state |
@@ -9238,7 +9511,9 @@ by the `.sql` stem, so a moved table's checks file is renamed with it (the
 refusal above enforces it), and a removed table's checks file is deleted with the
 `.sql` — left behind, its stem names no `.sql` file and the checks pass refuses
 it. The checks themselves are not touched by either: a move hands them to the new
-file, a removal leaves them running, unmanaged.
+file, a removal leaves them running, unmanaged. A built table's tags file,
+`tables/<stem>.json`, follows the same rules: renamed with the table, deleted
+with it, and its tags left on the table by a removal.
 
 Each still-on-disk refusal names the reuse remedy as well: a NEW file at a path a
 declaration still names is a reuse, and the declaration may go only once no stack
@@ -9615,11 +9890,12 @@ therefore converge on ONE row:
 ### Anchors live in `applied`
 
 The anchor is exactly what the lock carries beside each id: a workflow's, data
-app's or module's `headVersionID` and applied `title`; a table's `liveSHA256`,
-`metaSHA256`, applied `name` and carried `stem`; a metric's `liveSHA256`,
-`declaredSHA256`, `name`, `stem` and tag record; an automation's `updatedAt`,
-`name` and `stem` (`wfdir.Lock.Anchor` / `SetManaged`, one translation each
-way). A table's **checks** record (the table its checks file last applied to and
+app's or module's `headVersionID` and applied `title` (and a workflow's or data
+app's tag record); a table's `liveSHA256`, `metaSHA256`, applied `name` and
+carried `stem`; a metric's `liveSHA256`, `declaredSHA256`, `name`, `stem` and
+tag record; an automation's `updatedAt`, `name`, `stem` and tag record; an
+Agent's `updatedAt` and tag record (`wfdir.Lock.Anchor` / `SetManaged`, one
+translation each way). A table's **checks** record (the table its checks file last applied to and
 each owned check's projection) is on the FOLDER's anchor, not the table's — see
 below. So a lock-less run still refuses a check re-severitied in the app
 (`TestManagedLocklessApplyKeepsTheChecksDriftGuard`). Every lock save in an adopted folder records the anchors it changed with
@@ -9876,7 +10152,7 @@ ronja pipeline pull --dry-run # print the diff, write nothing anywhere
      title, entrypoint, parameters (`parametersToDisk`), Python packages
      (`pipPackages`), reporting timezone, runtime, the settings (`description`, `useDedicatedCompute`,
      `serverDataOnly`); an app's title and `access` (each id its codec names written as
-     the alias); a module's title and package name. A key the manifest leaves
+     the alias); a module's title and package name; a workflow's or app's `tags`. A key the manifest leaves
      out stays out. The plan must pass the push's own parity function
      (`workflowRowHoldsFolder` / `appRowHoldsFolder` / `moduleRowHoldsFolder`),
      or the pull is refused `inexpressible` and nothing is written.
@@ -9893,7 +10169,8 @@ ronja pipeline pull --dry-run # print the diff, write nothing anywhere
      bytes. Each claimed table's `checks/` file keeps its entries: one a live
      check resolves to takes its body and declared fields, one the folder owned
      whose check is gone (deleted in the app) is dropped, one never applied is
-     kept. Each `tables/` sidecar takes the row's prose for what it declares.
+     kept. Each `tables/` sidecar takes the row's prose for what it declares, and
+     its `tags` list takes the row's tags.
    - **automation:** each claimed automation's file takes the row's values for
      the keys it DECLARES — three-state kept, so an undeclared `enabled` stays
      undeclared — with each reference field keeping its spelling while it still
@@ -10704,7 +10981,8 @@ These are load-bearing for the agent use case — please keep them true:
 - **Transport may be a command; endpoints may not.** `ronja api` is allowed
   precisely because it describes nothing and so cannot drift. A subcommand that
   names a route, a resource kind or a field is the wrapper this rules out. See
-  "Transport is not a wrapper" above.
+  "Transport is not a wrapper" above. `ronja alerts` and `ronja docs` are
+  admitted by name, each for its own reason (see "What this is").
 - **A link a report prints comes from the server.** Which page a resource has,
   and which origin serves it, are the backend's to answer (`lib/deeplink`); the
   CLI prints the `url` off a response and prints nothing when there is none. It
@@ -10752,6 +11030,8 @@ internal/wfdir/      the synced folder: ronja.json, ronja.lock.json,
                      pipeline / module), and stacks in stack.go / lock.go
 internal/tablerefs/  the {{ ref('…') }} grammar: canonicalization to id form,
                      and the input list derived from it
+internal/taglist/    a file's `tags` list: the parse every file kind shares,
+                     refusing what the server would refuse
 internal/outpost/    the ronja-outpost program (cmd/ronja-outpost): install,
                      the supervisor and worker, sealed keys, the services,
                      signed self-update (releasesign: the release message

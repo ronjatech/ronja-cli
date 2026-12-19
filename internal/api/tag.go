@@ -1,9 +1,7 @@
 package api
 
-// The two tag verbs the metric loop needs, mirrored from
-// backend/api/v2/tag/patch.go and backend/ronja/rdb/table_tag.go. Table-shaped on
-// purpose: the server's `/tag/of/:type/:id` takes any target kind, but the only
-// caller tags metrics, which are `table` rows.
+// The two tag verbs a folder's `tags` lists need, mirrored from
+// backend/api/v2/tag/patch.go and backend/ronja/rdb/table_tag.go.
 
 import (
 	"context"
@@ -11,8 +9,8 @@ import (
 )
 
 // Tag mirrors the subset of rdb.Tag the CLI reads. A tag renamed in the web app
-// keeps its ID, and the metric loop records applied ids so a rename is followed
-// rather than reverted (see planMetricTags in the commands package).
+// keeps its ID, and a folder records applied ids so a rename is followed rather
+// than reverted (see planTags in the commands package).
 type Tag struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -51,17 +49,25 @@ type PatchTagsResult struct {
 const TagOverlapCode = "tag_overlap"
 
 // TagLimitCode is the wire code on PATCH /tag/of's 400 when the change would
-// leave the target over 20 tags, mirrored from tag.TagLimitCode. It is the one tag
-// refusal the metric loop records, being the only one that answers the same way
-// for every caller.
+// leave the target over 20 tags, mirrored from tag.TagLimitCode.
 const TagLimitCode = "tag_limit"
 
-// ListTableTags reads the tags on one table (a metric is a table). The server
-// answers an invisible or unknown id with a 403, never a 404, so a 404 here is an
+// The tag route's target kinds a folder tags (rdb.TagTargetType). A metric is a
+// `table` row, and an automation is a `scheduledjob`.
+const (
+	TagTargetTable      = "table"
+	TagTargetWorkflow   = "workflow"
+	TagTargetDataApp    = "dataapp"
+	TagTargetAutomation = "scheduledjob"
+	TagTargetAgent      = "agent"
+)
+
+// ListTags reads the tags on one resource of a kind above. The server answers
+// an invisible or unknown id with a 403, never a 404, so a 404 here is an
 // instance that does not serve the route.
-func (c *Client) ListTableTags(ctx context.Context, tableID string) ([]Tag, error) {
+func (c *Client) ListTags(ctx context.Context, kind, id string) ([]Tag, error) {
 	var out []Tag
-	if err := c.Do(ctx, "GET", "tag/of/table/"+url.PathEscape(tableID), nil, &out); err != nil {
+	if err := c.Do(ctx, "GET", "tag/of/"+kind+"/"+url.PathEscape(id), nil, &out); err != nil {
 		return nil, err
 	}
 	if out == nil {
@@ -70,13 +76,13 @@ func (c *Client) ListTableTags(ctx context.Context, tableID string) ([]Tag, erro
 	return out, nil
 }
 
-// PatchTableTags adds and removes tags on one table in one atomic merge under
+// PatchTags adds and removes tags on one resource in one atomic merge under
 // the server's per-target lock. Tags not named in the body are KEPT, which is why
 // this is not PUT (which replaces the set and so overwrites a concurrent web-app
 // edit). A 404 or 405 is an instance too old to serve the route.
-func (c *Client) PatchTableTags(ctx context.Context, tableID string, in PatchTagsInput) (*PatchTagsResult, error) {
+func (c *Client) PatchTags(ctx context.Context, kind, id string, in PatchTagsInput) (*PatchTagsResult, error) {
 	var out PatchTagsResult
-	if err := c.Do(ctx, "PATCH", "tag/of/table/"+url.PathEscape(tableID), in, &out); err != nil {
+	if err := c.Do(ctx, "PATCH", "tag/of/"+kind+"/"+url.PathEscape(id), in, &out); err != nil {
 		return nil, err
 	}
 	if out.Tags == nil {

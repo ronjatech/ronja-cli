@@ -94,6 +94,9 @@ func (imp *featureImport) automationFileFor(f *importFolder, address string, row
 		folders := pulledFolderList(nil, row.AllowedFolders)
 		file.AllowedFolders = &folders
 	}
+	if tags := f.tags[address]; len(tags) > 0 {
+		file.Tags = recordedNames(tags)
+	}
 	if row.Action != nil {
 		action := &automationActionFile{Kind: row.Action.Kind}
 		cfg := row.Action.Config
@@ -162,7 +165,8 @@ func (imp *featureImport) automationFileFor(f *importFolder, address string, row
 
 // writeAutomations lays the automation folder down: the files, ronja.json with
 // the stack and declarations, and the lock with each row's id, its
-// `updatedAt` anchor and — for a file that declares one — its applied name.
+// `updatedAt` anchor, the tags its file lists and — for a file that declares
+// one — its applied name.
 func (imp *featureImport) writeAutomations(f *importFolder, root string, hooks cloneHooks) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", root, err)
@@ -186,6 +190,7 @@ func (imp *featureImport) writeAutomations(f *importFolder, root string, hooks c
 	for _, address := range sortedKeys(f.automations) {
 		row := f.automations[address]
 		lock.SetAutomationSeen(imp.stack, address, row.ID, row.Stamp())
+		lock.SetTagsApplied(imp.stack, f.Kind, address, row.ID, f.tags[address])
 		if automationNameFor(address) != row.Name {
 			lock.SetAutomationName(imp.stack, address, row.ID, row.Name)
 		}

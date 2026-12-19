@@ -45,9 +45,10 @@ says so instead: a push is what creates one.
 
 A metric file with a "tags" key adds a tags line: whether a push would change
 the metric's tags (+added −removed), a tag an admin renamed in the web app
-(kept — update the file), a tag change the server refused at an earlier push,
-or an archived or hidden metric whose tags are left alone. A tag change is local
-work for a push, never drift.
+(kept — update the file), a tag removed in Ronja since the last push (drifted:
+a push leaves it off and fails — delete the name from the file, or run "ronja
+sync pull"), or an archived or hidden metric whose tags are left alone. A
+change to the list is local work for a push.
 
 When you have a draft open, drift is reported for BOTH rows: your draft (the one
 a push writes to) and the live table underneath it, which a colleague can commit
@@ -298,12 +299,11 @@ type pipelineMetricStatus struct {
 	// the file lists that the metric does not hold, or one this folder put there
 	// that the file no longer lists. Its own field rather than folded into
 	// Pending, because Pending means a DEFINITION to stage and a tag change
-	// stages nothing. A recorded refusal, an archived metric and a failed read
-	// are never pending: promising a push there would send `sync apply` round a
-	// loop.
+	// stages nothing. An archived metric and a failed read are never pending:
+	// promising a push there would send `sync apply` round a loop.
 	TagsPending bool `json:"tagsPending,omitempty"`
 	// Tags is the tag half's whole answer; nil when the file has no `tags` key.
-	Tags *pipelineMetricTagStatus `json:"tags,omitempty"`
+	Tags *tagStatus `json:"tags,omitempty"`
 }
 
 // pipelineDocsStatus is one docs sidecar's remote state.
@@ -332,6 +332,12 @@ type pipelineDocsStatus struct {
 	// three-state rule — prose on a column this file does not name is not a
 	// difference.
 	Pending bool `json:"pending,omitempty"`
+	// TagsPending and Tags are pipelineMetricStatus's, for the file's `tags`.
+	TagsPending bool       `json:"tagsPending,omitempty"`
+	Tags        *tagStatus `json:"tags,omitempty"`
+	// WillCreate is a tags file whose .sql file (sqlPath) has no table yet.
+	WillCreate bool `json:"willCreate,omitempty"`
+	sqlPath    string
 }
 
 func (r *pipelineRemoteReport) note(format string, args ...any) {
@@ -871,6 +877,11 @@ func printPipelineDocsStatus(out *os.File, d pipelineDocsStatus) {
 		fmt.Fprintf(out, "      %s\n", d.Problem)
 		return
 	}
+	defer printTagStatus(out, "      ", d.Tags, "table")
+	if d.WillCreate {
+		fmt.Fprintf(out, "      table:  none yet — a push of %s creates it\n", d.sqlPath)
+		return
+	}
 	name := d.TableID
 	if d.Name != "" {
 		name = fmt.Sprintf("%s (%s)", d.TableID, d.Name)
@@ -906,7 +917,7 @@ func printPipelineMetricStatus(out *os.File, m pipelineMetricStatus) {
 	}
 	// Rendered LAST, whichever way this block ends — after the metric's own
 	// lines, since it is about the metric they name.
-	defer printMetricTagStatus(out, m.Tags)
+	defer printTagStatus(out, "      ", m.Tags, "metric")
 	if m.WillCreate {
 		// No metric line and no drift line: there is no row to name and nothing
 		// to compare against. Said as what a push would DO, which is the only
@@ -1005,6 +1016,7 @@ func pipelineStatusVerdict(r *pipelineStatusReport) error {
 	// sidecar's drift is the prose on a table having moved.
 	for _, d := range r.Remote.Docs {
 		switch {
+		case d.WillCreate:
 		case d.Drift == driftChanged:
 			drifted.tables = append(drifted.tables, d.Path)
 		case d.Problem != "", d.Drift == "", d.Drift == driftUnreadable:

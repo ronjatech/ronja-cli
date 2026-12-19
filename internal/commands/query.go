@@ -28,6 +28,7 @@ func newQueryCmd() *cobra.Command {
 		jqExpr    string
 		rawOutput bool
 		attach    []string
+		params    string
 	)
 
 	cmd := &cobra.Command{
@@ -50,6 +51,30 @@ or by its path, {{ file('Telemetry:/device-42/2026-11.parquet') }}, which
 names the newest file at that path:
 
   ronja query "SELECT count(*) FROM {{ file('Telemetry:/device-42/2026-11.parquet') }}"
+
+--params binds $1, $2 … from a JSON array, never formatted into the SQL. A
+value is a JSON scalar, or {"embed": "<text>"}, which Ronja embeds (it uses
+credits) and binds as the text of its 1024-number vector, cast with
+$1::FLOAT[1024]:
+
+  ronja query --params '["SE", 100]' "SELECT * FROM {{ ref('table-abc') }} WHERE country = \$1 AND amount > \$2"
+
+--attach alias=secret-id joins a database into the query: read its tables as
+alias.table, or hand it a query of its own with postgres_query('alias', '<SQL>'),
+which runs with the login's rights, read-only. This ranks a database's rows by
+meaning inside the database, so only ids and distances cross the join, and
+filters them on a Ronja table:
+
+  ronja query --attach sok=secret-abc --params '[{"embed": "experienced forklift driver"}]' "
+    SELECT c.name, c.office, h.d
+    FROM postgres_query('sok', 'SELECT candidate_id, embedding <=> ''' || \$1 || '''::vector AS d
+                                FROM candidate_vectors') h
+    JOIN {{ ref('table-candidates') }} c ON c.candidate_id = h.candidate_id
+    WHERE c.office = 'Värnamo'
+    ORDER BY h.d LIMIT 20"
+
+Splice only an embedded value into postgres_query's SQL; filter on anything a
+person typed outside it, as a bound value.
 
 Output is CSV on stdout, and nothing else is written there:
 
@@ -125,6 +150,10 @@ is non-zero.`,
 			if err != nil {
 				return err
 			}
+			bound, err := parseSQLParams(params)
+			if err != nil {
+				return err
+			}
 			if rawOutput && jqExpr == "" {
 				return errors.New("--raw only means something with --jq: it unquotes the STRINGS a filter produces")
 			}
@@ -152,6 +181,7 @@ is non-zero.`,
 				MaxRows: maxRows,
 				Format:  api.QueryFormatCSVMeta,
 				Attach:  attached,
+				Params:  bound,
 			}, timeout)
 			if err != nil {
 				return err
@@ -225,11 +255,10 @@ is non-zero.`,
 		"filter the response envelope through a jq expression")
 	cmd.Flags().BoolVarP(&rawOutput, "raw", "r", false,
 		"with --jq, print string results unquoted")
-	// HIDDEN while the HTTP join stays unpublished; it unhides with the
-	// server field (DATABASE.md → "What is documented, and what is not").
 	cmd.Flags().StringArrayVar(&attach, "attach", nil,
-		"join a database into the query as alias=secret-id (repeatable)")
-	_ = cmd.Flags().MarkHidden("attach")
+		"join a database into the query as alias=secret-id (repeatable): read alias.table, or run SQL inside it with postgres_query('alias', '<SQL>')")
+	cmd.Flags().StringVar(&params, "params", "",
+		`bound values for $1, $2 … as a JSON array (e.g. '["SE", 100]'). An element {"embed": "<text>"} is bound as the text's vector, and one {"embedImage": "<file id>"} as a stored image's`)
 	return cmd
 }
 

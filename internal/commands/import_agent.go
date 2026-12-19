@@ -70,6 +70,9 @@ func (imp *featureImport) agentFileFor(f *importFolder, address string, row *api
 		refs = append(refs, agentFileRef{Kind: kind, Ref: imp.agentRefSpelling(f, kind, r.ResourceID)})
 	}
 	file.References = &refs
+	if tags := f.tags[address]; len(tags) > 0 {
+		file.Tags = recordedNames(tags)
+	}
 	if len(row.AllowedFolders) > 0 {
 		folders := pulledFolderList(nil, row.AllowedFolders)
 		file.AllowedFolders = &folders
@@ -141,8 +144,8 @@ func (imp *featureImport) agentWireOf(f *importFolder, file *agentFile) (*agentW
 }
 
 // writeAgents lays the Agent folder down: each Agent's two files, ronja.json
-// with the stack and declarations, and the lock with each row's id and its
-// `updatedAt` anchor.
+// with the stack and declarations, and the lock with each row's id, its
+// `updatedAt` anchor and the tags its file lists.
 func (imp *featureImport) writeAgents(f *importFolder, root string, hooks cloneHooks) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", root, err)
@@ -170,6 +173,7 @@ func (imp *featureImport) writeAgents(f *importFolder, root string, hooks cloneH
 	for _, address := range sortedKeys(f.agents) {
 		row := f.agents[address]
 		lock.SetAgentSeen(imp.stack, address, row.ID, row.Stamp())
+		lock.SetTagsApplied(imp.stack, f.Kind, address, row.ID, f.tags[address])
 	}
 	hooks.finishManifest(manifest)
 	return wfdir.SaveFolder(root, manifest, lock)

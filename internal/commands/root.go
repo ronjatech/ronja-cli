@@ -290,16 +290,19 @@ This CLI is a bootstrap, not a wrapper around the API. Start here:
   ronja env            load the credential into a shell without printing it:
                        eval "$(ronja env)"
 
-After that, work over plain HTTP — either directly, or through the two
+After that, work over plain HTTP — either directly, or through the three
 commands that carry the credential for you so nothing has to echo it:
 
   ronja api            make an authenticated request to any path
                        (transport and auth only; it knows no endpoints)
   ronja query          run read-only SQL and get CSV back
+  ronja script         run a Python script once inside Ronja, as you, with
+                       stored secrets — the key stays in Ronja, never in
+                       your shell
 
-Both take --jq to pull a field out of the answer, so nothing has to be piped
-through another interpreter to read it. api also has -F for file uploads and
---wait-until for asynchronous work:
+api and query take --jq to pull a field out of the answer, so nothing has to
+be piped through another interpreter to read it. api also has -F for file
+uploads and --wait-until for asynchronous work:
 
   ronja api /api/v2/feature/query --jq '.result[].id' -r
   ronja api -X POST /api/v2/file/upload/uploads -F file=@report.pdf
@@ -419,7 +422,7 @@ credentials entirely and never touch disk.`,
 	root.AddCommand(newLoginCmd(), newLogoutCmd(), newWhoamiCmd(), newTrustCmd(), newProfileCmd(),
 		newContextCmd(), newEnvCmd(), newWorkflowCmd(), newDataAppCmd(),
 		newPipelineCmd(), newModuleCmd(), newAutomationCmd(), newBindCmd(), newSyncCmd(), newImportCmd(), newCopyCmd(),
-		newAPICmd(), newQueryCmd(), newAlertsCmd(), newDatabaseCmd(), newSecretCmd(), newTokenCmd(), newUpdateCmd(), newProposeCmd())
+		newAPICmd(), newDocsCmd(), newQueryCmd(), newScriptCmd(), newAlertsCmd(), newDatabaseCmd(), newSecretCmd(), newTokenCmd(), newUpdateCmd(), newProposeCmd())
 	// Cobra adds these in Execute; adding them first lets guideMisuse and
 	// refuseUnknownCommand see them. Execute does not add them twice.
 	root.InitDefaultHelpCmd()

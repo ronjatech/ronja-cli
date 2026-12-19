@@ -217,7 +217,7 @@ func TestDryRunCompilesAnAppWithItsDeclaredFolders(t *testing.T) {
 	appendLine(t, filepath.Join(dir, "workflows/sales-report", "main.py"), `tools.saveFile(b, "y.csv", folder="Exports")`)
 	app := filepath.Join(dir, "apps/sales-dashboard")
 	m := loadAnyManifest(t, app)
-	m.SetAllowedFolders([]wfdir.FolderEntry{{Folder: "Exports", Role: api.FolderRoleServer}, {Folder: "Reports", Role: api.FolderRoleRead}})
+	m.SetAllowedFolders([]wfdir.FolderEntry{{Folder: "Exports", Role: api.FolderRoleAdd}, {Folder: "Reports", Role: api.FolderRoleRead}})
 	if err := wfdir.SaveManifest(app, m); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestDryRunCompilesAnAppWithItsDeclaredFolders(t *testing.T) {
 	if err := json.Unmarshal(f.app.compileBodies[0], &sent); err != nil {
 		t.Fatal(err)
 	}
-	if want := []api.FolderListEntry{{Folder: "Exports", Role: api.FolderRoleServer}, {Folder: "Reports", Role: api.FolderRoleRead}}; !slices.Equal(sent.AllowedFolders, want) {
+	if want := []api.FolderListEntry{{Folder: "Exports", Role: api.FolderRoleAdd}, {Folder: "Reports", Role: api.FolderRoleRead}}; !slices.Equal(sent.AllowedFolders, want) {
 		t.Errorf("allowedFolders %+v, want %+v", sent.AllowedFolders, want)
 	}
 	if want := `[{"kind":"folder","alias":"Exports"}]`; string(sent.Pending) != want {

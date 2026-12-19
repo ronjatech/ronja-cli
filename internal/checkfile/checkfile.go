@@ -191,6 +191,7 @@ func parseEntry(in entryJSON) (Entry, error) {
 // ResolveStem finds the `.sql` file a checks file's stem names among the
 // folder's .sql paths. A checks file lives beside the table the folder builds,
 // so a stem that names none — or, in a nested folder, more than one — is refused.
+// A built table's tags file (tables/<stem>.json) resolves through it too.
 func ResolveStem(stem string, sqlPaths []string) (string, error) {
 	var matches []string
 	for _, p := range sqlPaths {
@@ -206,7 +207,7 @@ func ResolveStem(stem string, sqlPaths []string) (string, error) {
 	case 1:
 		return matches[0], nil
 	default:
-		return "", fmt.Errorf("%s.sql is ambiguous here (%s) — rename one so the checks file names a single table", stem, strings.Join(matches, ", "))
+		return "", fmt.Errorf("%s.sql is ambiguous here (%s) — rename one so checks/%s.json and tables/%s.json each name a single table", stem, strings.Join(matches, ", "), stem, stem)
 	}
 }
 

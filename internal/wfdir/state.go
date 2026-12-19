@@ -187,6 +187,10 @@ type InstanceState struct {
 	// and a publish. Set carries it into the baseline that replaces this one,
 	// so a refresh that saw nothing new, a discard's above all, keeps it.
 	SeenVersionID string `json:"seenVersionID,omitempty"`
+	// Tags is a workflow's or data app's `tags` record when the folder names
+	// no stack (see StateTags). Set carries it into the baseline that replaces
+	// this one, as it does SeenVersionID.
+	Tags *StateTags `json:"tags,omitempty"`
 }
 
 // AliasesUnrecorded reports a workflow or data-app baseline that says nothing
@@ -235,12 +239,10 @@ type MetricState struct {
 	// LockMetric.DeclaredSHA256 for why it is a second fingerprint rather than
 	// the same one.
 	DeclaredSHA256 string `json:"declaredSHA256,omitempty"`
-	// TagsApplied and TagsRefused are the TAG half — see LockMetric's fields of
-	// the same names. Kept here for a legacy folder on exactly the fork the
-	// recipe fields take, and carried into the lock by adoptLiveHashes when the
-	// folder is named.
+	// TagsApplied is the TAG record — see LockMetric's field. Kept here for a
+	// legacy folder on exactly the fork the recipe fields take, and carried
+	// into the lock by adoptLiveHashes when the folder is named.
 	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
-	TagsRefused *TagsRefusal `json:"tagsRefused,omitempty"`
 	// Name is the name this folder last agreed the live metric held — the
 	// legacy half of LockMetric.Name, on the same fork as the recipe fields.
 	Name string `json:"name,omitempty"`
@@ -260,6 +262,8 @@ type TableDocsState struct {
 	// LockTableDocs.DeclaredSHA256 for why it is a second fingerprint rather
 	// than the same one.
 	DeclaredSHA256 string `json:"declaredSHA256,omitempty"`
+	// TagsApplied is the legacy half of LockTableDocs.TagsApplied.
+	TagsApplied []AppliedTag `json:"tagsApplied,omitempty"`
 }
 
 // TableState is one pipeline file's remote identity as this checkout last saw
@@ -460,8 +464,13 @@ func (s *State) Set(key BaselineKey, inst *InstanceState) {
 	if norm, err := config.NormalizeURL(url); err == nil {
 		url = norm
 	}
-	if prev := s.For(key); prev != nil && inst.SeenVersionID == "" {
-		inst.SeenVersionID = prev.SeenVersionID
+	if prev := s.For(key); prev != nil {
+		if inst.SeenVersionID == "" {
+			inst.SeenVersionID = prev.SeenVersionID
+		}
+		if inst.Tags == nil {
+			inst.Tags = prev.Tags
+		}
 	}
 	s.drop(key)
 	s.Instances = append(s.Instances, InstanceBaseline{URL: url, TenantID: key.Key.TenantID, Stack: key.Stack, State: inst})

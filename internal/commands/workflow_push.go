@@ -127,6 +127,9 @@ type pushOptions struct {
 	// since its baseline is refused BEFORE a checkout that would only copy it
 	// — no draft is opened and withdrawn for nothing.
 	Apply bool
+	// Pull is the push a pull runs to anchor what it wrote, which writes no
+	// tags.
+	Pull bool
 }
 
 // pushResult is the --json shape and the human renderer's input, so the two
@@ -211,6 +214,11 @@ type pushResult struct {
 	// the drops above were accepted rather than refused. Without it the report
 	// would tell a push that deliberately accepted them to go and fix them.
 	DroppedBindingsAllowed bool `json:"droppedBindingsAllowed,omitempty"`
+	// Tags is what this push did about the manifest's `tags`, nil with no key.
+	// Written on the live workflow, never drafted.
+	Tags *tagResult `json:"tags,omitempty"`
+	// live is the live row the push found, empty when it created one.
+	live boundRow
 	// Warnings are the server's soft save-time notices, verbatim.
 	Warnings []string              `json:"warnings"`
 	Findings []api.ValidateFinding `json:"findings,omitempty"`
@@ -286,9 +294,39 @@ func runPush(ctx context.Context, f *folder, opts pushOptions) (*pushResult, err
 		// The create lost a race to this folder's own address and adopted the
 		// winner by id; the push now runs as the UPDATE it is, drift guards and
 		// all. Once: the binding is set, so the second run cannot create.
-		return runPushOnce(ctx, f, opts)
+		result, err = runPushOnce(ctx, f, opts)
+	}
+	// The tags once the push has landed (a refused one writes none), on the
+	// live row whether or not the code changed: they are not drafted.
+	if err == nil && result != nil {
+		if opts.Pull {
+			if !tagsWait(result.live.id, result.live.lifecycle) {
+				recordHeldTags(ctx, f.client(), manifestTaggedFile(f, result.live.id), f.tagRecordOf(wfdir.ManifestName, result.live.id))
+			}
+			return result, nil
+		}
+		result.Tags = reconcileLiveTags(ctx, f.client(), f, "ronja workflow publish",
+			result.live.id, result.live.lifecycle)
+		err = tagsNotAppliedIn([]fileTags{{wfdir.ManifestName, result.Tags}})
 	}
 	return result, err
+}
+
+// boundRow is the live workflow or data app a push found.
+type boundRow struct{ id, lifecycle string }
+
+// reconcileLiveTags writes a workflow or data app folder's `tags` on the live
+// row. A row that is not live waits (tagsWaitReason).
+// id and lifecycle are the bound row's, empty for a folder with none.
+func reconcileLiveTags(ctx context.Context, client *api.Client, f *folder, publish, id, lifecycle string) *tagResult {
+	file := manifestTaggedFile(f, id)
+	if reason := tagsWaitReason(file.Noun, id, lifecycle, publish); reason != "" {
+		if file.Tags == nil {
+			return nil
+		}
+		return &tagResult{Outcome: tagOutcomeWaiting, Reason: reason, noun: file.Noun}
+	}
+	return reconcileTags(ctx, client, file, f.tagRecordOf(file.Path, file.ID))
 }
 
 func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult, error) {
@@ -340,6 +378,7 @@ func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult,
 	}
 	if row := existing.Workflow; row != nil {
 		f.noteManagedBy(wfdir.ManagedWorkflow, row.IdentityID(), row.ManagedBy)
+		result.live = boundRow{row.ID, row.Lifecycle}
 	}
 	featureID, err := featureIDFor(ctx, client, f, existing.Workflow)
 	if err != nil {
@@ -2198,6 +2237,7 @@ func (r *pushResult) refusedByValidation() bool {
 
 func printPushReport(r *pushResult) {
 	out := os.Stdout
+	defer printTagResult(out, r.Tags)
 	// The refusal itself, which lists the errors, is the command's error line.
 	if r.refusedByValidation() {
 		printFindings(out, r.Findings)

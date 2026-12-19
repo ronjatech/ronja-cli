@@ -68,6 +68,7 @@ type fakeAgentInstance struct {
 	Requests  []string
 
 	server *httptest.Server
+	hook   routeHook
 }
 
 func newFakeAgentInstance(t *testing.T) *fakeAgentInstance {
@@ -79,7 +80,7 @@ func newFakeAgentInstance(t *testing.T) *fakeAgentInstance {
 		defer f.mu.Unlock()
 		f.rows[id].FeatureID = feature
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.server = httptest.NewServer(f.hook.wrap(f.serve))
 	t.Cleanup(f.server.Close)
 	return f
 }

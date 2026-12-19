@@ -357,7 +357,7 @@ func pullDraftKind[R, F any](ctx context.Context, f *folder, k draftKindPull[R, 
 		firstCommitted: k.firstCommitted,
 	}).apply(plan)
 	if plan.leftAlone {
-		return plan, nil
+		return plan, pullDriftedManifestTags(ctx, f.client(), f, row.ID, plan)
 	}
 	if k.gate != nil {
 		plan.gate = func(ctx context.Context) error { return k.gate(ctx, live, plan) }
@@ -444,6 +444,11 @@ func pullWorkflow(ctx context.Context, client *api.Client, f *folder) (*pullPlan
 				m.SetReportingTimezone(live.ReportingTimezone)
 				changed = true
 			}
+			if tags, tagsChanged, err := pulledTagList(ctx, client, api.TagTargetWorkflow, live.ID, m.Tags); err != nil {
+				return false, nil, err
+			} else if tagsChanged {
+				m.Tags, changed = tags, true
+			}
 			if runtimeDiffers(m, live) {
 				if !wfdir.ValidRuntime(live.RuntimeVersion) {
 					return false, nil, pullInexpressible(f, fmt.Sprintf("the live workflow runs runtime %d, which this ronja does not know — upgrade it (`ronja update`)", live.RuntimeVersion))
@@ -466,7 +471,7 @@ func pullWorkflow(ctx context.Context, client *api.Client, f *folder) (*pullPlan
 			return gateWorkflowRow(ctx, client, f, live)
 		},
 		push: func(ctx context.Context, f *folder) (bool, error) {
-			res, err := runPush(ctx, f, pushOptions{Validate: true, LiveFirst: true})
+			res, err := runPush(ctx, f, pushOptions{Validate: true, LiveFirst: true, Pull: true})
 			return err == nil && res.UpToDate, err
 		},
 		baseline: func(live *api.Workflow, files []api.WorkflowFile) *wfdir.InstanceState {
@@ -494,6 +499,11 @@ func pullDataApp(ctx context.Context, client *api.Client, f *folder) (*pullPlan,
 			if m.Description != nil && *m.Description != live.Description {
 				description := live.Description
 				m.Description, changed = &description, true
+			}
+			if tags, tagsChanged, err := pulledTagList(ctx, client, api.TagTargetDataApp, live.ID, m.Tags); err != nil {
+				return false, nil, err
+			} else if tagsChanged {
+				m.Tags, changed = tags, true
 			}
 			if m.ServerDataOnly != nil && *m.ServerDataOnly != live.ServerDataOnly {
 				m.SetServerDataOnly(live.ServerDataOnly)
@@ -534,7 +544,7 @@ func pullDataApp(ctx context.Context, client *api.Client, f *folder) (*pullPlan,
 			return nil
 		},
 		push: func(ctx context.Context, f *folder) (bool, error) {
-			res, err := runAppPush(ctx, f, appPushOptions{Validate: true, LiveFirst: true})
+			res, err := runAppPush(ctx, f, appPushOptions{Validate: true, LiveFirst: true, Pull: true})
 			return err == nil && res.UpToDate, err
 		},
 		baseline: func(live *api.DataApp, files []api.DataAppFile) *wfdir.InstanceState {

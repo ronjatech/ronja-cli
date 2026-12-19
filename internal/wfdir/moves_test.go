@@ -202,7 +202,8 @@ func TestLockRekeyAndDropPath(t *testing.T) {
 	l.SetTableMeta("prod", "a.sql", "table-a", "meta-sha")
 	l.SetTableName("prod", "a.sql", "table-a", "Orders")
 	l.SetMetricSeen("prod", "metrics/m.json", "metric-1", "l", "d")
-	l.SetMetricTagsApplied("prod", "metrics/m.json", "metric-1", []AppliedTag{{ID: "tag-1", Name: "Finance"}})
+	l.SetTagsApplied("prod", PipelineKind, "metrics/m.json", "metric-1", []AppliedTag{{ID: "tag-1", Name: "Finance"}})
+	l.SetTagsApplied("prod", PipelineKind, "tables/orders.json", "table-o", []AppliedTag{{ID: "tag-1", Name: "Finance"}})
 
 	if !l.RekeyPath("prod", "a.sql", "b.sql") {
 		t.Fatal("nothing moved")
@@ -215,8 +216,12 @@ func TestLockRekeyAndDropPath(t *testing.T) {
 		t.Error("the old path is still recorded")
 	}
 	l.RekeyPath("prod", "metrics/m.json", "metrics/n.json")
-	if id, applied, _ := l.MetricTags("prod", "metrics/n.json"); id != "metric-1" || len(applied) != 1 {
-		t.Errorf("metric tags did not travel: %q %v", id, applied)
+	if applied := l.TagsApplied("prod", PipelineKind, "metrics/n.json", "metric-1"); len(applied) != 1 {
+		t.Errorf("metric tags did not travel: %v", applied)
+	}
+	l.RekeyPath("prod", "tables/orders.json", "tables/sales.json")
+	if applied := l.TagsApplied("prod", PipelineKind, "tables/sales.json", "table-o"); len(applied) != 1 {
+		t.Errorf("a table file's tags did not travel: %v", applied)
 	}
 
 	// Never onto an occupied address.

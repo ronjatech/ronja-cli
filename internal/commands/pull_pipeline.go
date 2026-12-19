@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/markers"
 	"github.com/ronjatech/ronja-cli/internal/metricfile"
 	"github.com/ronjatech/ronja-cli/internal/tabledocs"
+	"github.com/ronjatech/ronja-cli/internal/taglist"
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
@@ -369,8 +371,9 @@ func pullMetrics(ctx context.Context, client *api.Client, f *folder, codec pipel
 			return pullInexpressible(f, fmt.Sprintf("%s cannot be read as it stands (%s) — fix it, then pull", address, file.Problem))
 		}
 		var tags *[]string
+		var drifted []string
 		if !have || file.File.Tags != nil {
-			current, err := client.ListTableTags(ctx, row.IdentityID())
+			current, err := client.ListTags(ctx, api.TagTargetTable, row.IdentityID())
 			switch {
 			case err == nil:
 				names := make([]string, 0, len(current))
@@ -379,9 +382,22 @@ func pullMetrics(ctx context.Context, client *api.Client, f *folder, codec pipel
 				}
 				sort.Strings(names)
 				tags = &names
+				if have {
+					drifted = planTags(file.File.Tags, current, store.tagRecordOf(address, row.IdentityID()).Applied).Drifted
+				}
 			case have:
 				return fmt.Errorf("read the tags of metric %s: %w", row.IdentityID(), err)
 			}
+		}
+		if len(drifted) > 0 {
+			// Every arm below drops them, the ones that keep the file's own
+			// changes too.
+			settled, text, err := withoutTagNames(f.Root, address, drifted)
+			if err != nil {
+				return err
+			}
+			file.File.Tags = settled
+			plan.files[address] = &text
 		}
 		if have && pulledMetricHolds(file, row, tags) {
 			continue
@@ -430,7 +446,7 @@ func pulledMetricMetaHolds(file pipelineMetricFile, row *api.Table, tags *[]stri
 	if file.File.Name != nil && !sameName(*file.File.Name, row.Name) {
 		return false
 	}
-	if file.File.Tags != nil && tags != nil && metricfile.TagsFingerprint(*file.File.Tags) != metricfile.TagsFingerprint(*tags) {
+	if file.File.Tags != nil && tags != nil && !sameTagNames(file.File.Tags, *tags) {
 		return false
 	}
 	return true
@@ -668,7 +684,18 @@ func pullSidecars(ctx context.Context, client *api.Client, f *folder, plan *pull
 	}
 	store := f.live(pipelineBaseline(f))
 	for _, file := range resolveTableDocsSidecars(f, sidecars) {
-		if file.Problem != "" || file.TableID == "" || file.Docs.Empty() {
+		if file.Problem != "" || file.TableID == "" {
+			continue
+		}
+		tags, tagsChanged, err := pulledTagList(ctx, client, api.TagTargetTable, file.TableID, file.Tags)
+		if err != nil {
+			return fmt.Errorf("%s: %w — nothing was written; pull again", file.Path, err)
+		}
+		if file.Docs.Empty() {
+			if tagsChanged {
+				text := tagsOnlyFile(tags)
+				plan.files[file.Path] = &text
+			}
 			continue
 		}
 		row, err := client.GetTable(ctx, file.TableID)
@@ -677,7 +704,7 @@ func pullSidecars(ctx context.Context, client *api.Client, f *folder, plan *pull
 			// by the step after, acknowledging prose the folder never took in.
 			return fmt.Errorf("read %s, which %s documents: %w — nothing was written; pull again", file.TableID, file.Path, err)
 		}
-		if docsHeldExactly(file.Docs, row) {
+		if docsHeldExactly(file.Docs, row) && !tagsChanged {
 			continue
 		}
 		// The sidecar's fingerprint against the one this stack recorded: a
@@ -687,6 +714,9 @@ func pullSidecars(ctx context.Context, client *api.Client, f *folder, plan *pull
 			file.Docs.Fingerprint() != seenDeclared {
 			if metaOf(row) == seenMeta {
 				plan.kept = append(plan.kept, file.Path)
+				if err := pullDriftedTagsOut(ctx, client, f, store, file, plan); err != nil {
+					return err
+				}
 				continue
 			}
 			plan.undeployed = append(plan.undeployed, file.Path)
@@ -707,6 +737,9 @@ func pullSidecars(ctx context.Context, client *api.Client, f *folder, plan *pull
 			}
 			out["columns"] = cols
 		}
+		if tags != nil {
+			out["tags"] = tags
+		}
 		body, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return err
@@ -715,10 +748,59 @@ func pullSidecars(ctx context.Context, client *api.Client, f *folder, plan *pull
 		if before := readDiskFile(f.Root, file.Path); before != nil && *before == text {
 			continue
 		}
-		if docs, err := tabledocs.ParseSidecar([]byte(text)); err != nil || docs.Fingerprint() == file.Docs.Fingerprint() {
+		if docs, _, err := tabledocs.ParseSidecar([]byte(text)); err != nil || (docs.Fingerprint() == file.Docs.Fingerprint() && !tagsChanged) {
 			continue
 		}
 		plan.files[file.Path] = &text
 	}
 	return nil
+}
+
+// pullDriftedTagsOut is a kept table file's tag pass: its prose stays, and a
+// name removed in Ronja since the last push leaves its list.
+func pullDriftedTagsOut(ctx context.Context, client *api.Client, f *folder, store liveHashes, file tableDocsSidecar, plan *pullPlan) error {
+	if file.Tags == nil {
+		return nil
+	}
+	current, err := client.ListTags(ctx, api.TagTargetTable, file.TableID)
+	if err != nil {
+		return fmt.Errorf("%s: read the tags of %s: %w — nothing was written; pull again", file.Path, file.TableID, err)
+	}
+	drifted := planTags(file.Tags.Names(), current, store.tagRecordOf(file.Path, file.TableID).Applied).Drifted
+	if len(drifted) == 0 {
+		return nil
+	}
+	_, text, err := withoutTagNames(f.Root, file.Path, drifted)
+	if err != nil {
+		return err
+	}
+	plan.files[file.Path] = &text
+	return nil
+}
+
+// withoutTagNames is a file's list and text with the names removed in Ronja
+// since the last push taken out, and nothing else changed but the key order:
+// a pull drops such a name from a file whose own changes it keeps.
+func withoutTagNames(root, path string, drop []string) ([]string, string, error) {
+	before := readDiskFile(root, path)
+	if before == nil {
+		return nil, "", fmt.Errorf("%s could not be read — nothing was written; pull again", path)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(*before), &doc); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	names, err := taglist.Parse(doc["tags"])
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	names = slices.DeleteFunc(names, func(name string) bool {
+		return slices.ContainsFunc(drop, func(d string) bool { return taglist.Fold(d) == taglist.Fold(name) })
+	})
+	doc["tags"], _ = json.Marshal(names)
+	body, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, "", err
+	}
+	return names, string(body) + "\n", nil
 }

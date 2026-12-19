@@ -22,6 +22,7 @@ var timeLengthFlags = []string{
 	"ronja database migrate push --timeout", "ronja database migrate status --timeout", "ronja database sql --timeout",
 	"ronja propose wait --timeout",
 	"ronja query --timeout",
+	"ronja script --timeout",
 	"ronja workflow run --timeout", "ronja workflow test --timeout",
 }
 

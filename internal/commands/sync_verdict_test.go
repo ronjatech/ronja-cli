@@ -496,9 +496,8 @@ func TestSyncPipelineVerdictChecksArm(t *testing.T) {
 
 // TestSyncPipelineVerdictMetricTagsArm: a tag change the organization does not
 // hold is a LOCAL change (a tag-only folder is not clean, or `sync status` would
-// call a folder deployed that `sync apply` then changes); a recorded refusal is
-// NOT pending and does not fail the folder; a tag read that failed for a reason
-// that says nothing lasting is unknown.
+// call a folder deployed that `sync apply` then changes); a tag read that
+// failed for a reason that says nothing lasting is unknown.
 func TestSyncPipelineVerdictMetricTagsArm(t *testing.T) {
 	report := func(m pipelineMetricStatus) *pipelineStatusReport {
 		m.Path, m.MetricID, m.Drift = "metrics/aov.json", "table-aov", driftNone
@@ -514,15 +513,13 @@ func TestSyncPipelineVerdictMetricTagsArm(t *testing.T) {
 		in   *pipelineStatusReport
 		want string
 	}{
-		{"tags in place are clean", report(pipelineMetricStatus{Tags: &pipelineMetricTagStatus{State: tagStateInPlace}}), verdictClean},
+		{"tags in place are clean", report(pipelineMetricStatus{Tags: &tagStatus{State: tagStateInPlace}}), verdictClean},
 		{"a pending tag change is not clean", report(pipelineMetricStatus{TagsPending: true,
-			Tags: &pipelineMetricTagStatus{State: tagStatePending, Add: []string{"Sales"}}}), verdictDrifted},
-		{"a recorded refusal does not fail the folder", report(pipelineMetricStatus{
-			Tags: &pipelineMetricTagStatus{State: tagStateRefused, Reason: "older"}}), verdictClean},
+			Tags: &tagStatus{State: tagStatePending, Add: []string{"Sales"}}}), verdictDrifted},
 		{"an archived skip does not fail the folder", report(pipelineMetricStatus{
-			Tags: &pipelineMetricTagStatus{State: tagStateSkippedArchived}}), verdictClean},
+			Tags: &tagStatus{State: tagStateSkippedArchived}}), verdictClean},
 		{"an unread tag state is unknown", report(pipelineMetricStatus{
-			Tags: &pipelineMetricTagStatus{State: tagStateUnread, Reason: "503"}}), verdictUnknown},
+			Tags: &tagStatus{State: tagStateUnread, Reason: "503"}}), verdictUnknown},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
@@ -49,7 +50,10 @@ func (o *applyFolderOut) automationFiles(push *automationPushResult) {
 		o.setID(file.Path, file.AutomationID)
 		switch file.Outcome {
 		case automationOutcomeCreated, automationOutcomeUpdated, automationOutcomeUnchanged, automationOutcomeDeleted:
-			o.set(file.Path, unitOutcomeApplied, "")
+			// A file whose tags failed takes the folder's tags_not_applied.
+			if !file.Tags.failed() {
+				o.set(file.Path, unitOutcomeApplied, "")
+			}
 		case automationOutcomeRefused:
 			o.set(file.Path, unitOutcomeRefused, file.Error)
 		default:
@@ -59,9 +63,9 @@ func (o *applyFolderOut) automationFiles(push *automationPushResult) {
 }
 
 // pipelinePushed records each file the pipeline push refused, and each unit
-// it left live with no draft: a table or metric live already held, and a docs
-// sidecar, which writes to the live row. A staged unit's outcome is the
-// publish's.
+// it left live with no draft: a table or metric live already held, a docs
+// sidecar, which writes to the live row, and a checks file. A staged unit's
+// outcome is the publish's.
 func (o *applyFolderOut) pipelinePushed(push *pipelinePushResult) {
 	if push == nil {
 		return
@@ -80,16 +84,55 @@ func (o *applyFolderOut) pipelinePushed(push *pipelinePushResult) {
 	}
 	for _, metric := range push.Metrics {
 		o.setID(metric.Path, metric.MetricID)
-		if metric.Outcome == metricOutcomeUpToDate && (metric.Tags == nil || metric.Tags.Outcome != tagOutcomeFailed) {
+		if metric.Outcome == metricOutcomeUpToDate && !metric.Tags.failed() {
 			o.set(metric.Path, unitOutcomeApplied, "")
 		}
 	}
 	for _, doc := range push.Docs {
-		switch doc.Outcome {
-		case docsOutcomeWritten, docsOutcomeUpToDate, docsOutcomeNothing:
+		switch {
+		case doc.Outcome == docsOutcomeRefused && doc.Error == interruptedMessage:
+			o.set(doc.Path, unitOutcomeNotAttempted, doc.Error)
+		case doc.Outcome == docsOutcomeRefused:
+			o.set(doc.Path, unitOutcomeRefused, doc.Error)
+		case doc.Outcome == docsOutcomeWritten, doc.Outcome == docsOutcomeUpToDate, doc.Outcome == docsOutcomeNothing:
 			o.set(doc.Path, unitOutcomeApplied, "")
 		}
 	}
+	o.checksApplied(push.Checks)
+}
+
+// checksApplied records each checks file a push or publish answered for, the
+// publish after the push. One whose checks wait on a publish, a first build or
+// a review is not on the table, whatever the folder's verdict; one whose
+// server did not answer is left to the folder's verdict.
+func (o *applyFolderOut) checksApplied(results []pipelineChecksResult) {
+	for _, r := range results {
+		switch {
+		case r.Error == interruptedMessage:
+			o.set(r.Path, unitOutcomeNotAttempted, r.Error)
+		case r.failed() && r.unanswered() == nil:
+			o.set(r.Path, unitOutcomeRefused, checksFailureReason(r))
+		case r.failed():
+		case r.Outcome == checksOutcomePendingPublish:
+			o.set(r.Path, unitOutcomeNotAttempted, r.Error)
+		case r.Outcome != "":
+		case r.waiting() != "":
+			o.set(r.Path, unitOutcomeNotAttempted, r.waiting())
+		default:
+			o.set(r.Path, unitOutcomeApplied, "")
+		}
+	}
+}
+
+// waiting is why the first of the file's checks still waits on its table, or
+// "" when none does.
+func (r pipelineChecksResult) waiting() string {
+	for _, c := range r.Checks {
+		if c.Outcome == checksOutcomePendingPublish {
+			return fmt.Sprintf("check %q: %s", c.Name, c.Error)
+		}
+	}
+	return ""
 }
 
 // pipelinePublished records each draft the pipeline publish committed, and
@@ -112,6 +155,7 @@ func (o *applyFolderOut) pipelinePublished(pub *pipelinePublishResult) {
 	for _, metric := range pub.Metrics {
 		record(metric.Path, metric.Outcome, metric.Error)
 	}
+	o.checksApplied(pub.Checks)
 }
 
 // settleUnitOutcomes gives each unit of a folder that ran its outcome: what
@@ -126,8 +170,11 @@ func settleUnitOutcomes(line *syncApplyFolderReport, kind wfdir.Kind, known map[
 			u.Outcome, u.OutcomeDetail = o.outcome, o.detail
 			continue
 		}
+		_, isChecks := wfdir.ChecksStem(u.Path)
 		switch {
-		case line.Verdict == verdictApplied, sqlLive && kind.Name == wfdir.KindPipeline:
+		// A checks file is not live with the SQL: with no answer of its own,
+		// its checks did not land or nothing could tell.
+		case line.Verdict == verdictApplied, sqlLive && kind.Name == wfdir.KindPipeline && !isChecks:
 			u.Outcome = unitOutcomeApplied
 		case line.Verdict == verdictUnknown:
 			// The instance did not answer, or the run was interrupted mid-write:

@@ -122,7 +122,7 @@ func TestMisuseKeepsCobrasFirstLine(t *testing.T) {
 		{[]string{"wf", "tets", "--write-live"}, `error: unknown command "tets" for "ronja workflow" — did you mean "test"? Run 'ronja workflow --help' for its commands`, ""},
 		{[]string{"wf", "--bogus"}, "error: unknown flag: --bogus", "\n  see 'ronja workflow --help' for the flags it takes"},
 		{[]string{"workflow", "zzqx"}, `error: unknown command "zzqx" for "ronja workflow" — run 'ronja workflow --help' for its commands`, ""},
-		{[]string{"table"}, `error: unknown command "table" for "ronja"`, "\nronja's commands sync folders; reads and other calls go through ronja api — see ronja api /docs/api/endpoints.md, or ronja --help\n"},
+		{[]string{"table"}, `error: unknown command "table" for "ronja"`, "\nronja's commands sync folders; reads and other calls go through ronja api, SQL through ronja query, a one-off Python script through ronja script — see ronja api /docs/api/endpoints.md, or ronja --help\n"},
 		{[]string{"logn"}, `error: unknown command "logn" for "ronja"`, "Did you mean this?\n\tlogin\n"},
 	}
 	for _, c := range cases {

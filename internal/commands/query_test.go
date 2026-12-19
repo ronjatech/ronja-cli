@@ -512,7 +512,7 @@ func TestQueryAcceptsJQWithTheFlagAfterIt(t *testing.T) {
 	}
 }
 
-// --- the hidden --attach flag ---------------------------------------------------
+// --- --attach and --params --------------------------------------------------------
 
 // Each --attach alias=secret splits on the first = only.
 func TestQueryAttachSendsEachDatabase(t *testing.T) {
@@ -563,13 +563,62 @@ func TestQueryWithoutAttachSendsNoAttachKey(t *testing.T) {
 	}
 }
 
-// --attach stays hidden from --help while the HTTP join is unpublished.
-func TestQueryAttachFlagIsHidden(t *testing.T) {
-	f := newQueryCmd().Flags().Lookup("attach")
-	if f == nil {
-		t.Fatal("ronja query has no --attach flag")
+// --attach and --params are in --help, with a ranked join among the examples.
+func TestQueryAttachAndParamsShowInHelp(t *testing.T) {
+	cmd := newQueryCmd()
+	for _, name := range []string{"attach", "params"} {
+		f := cmd.Flags().Lookup(name)
+		if f == nil || f.Hidden {
+			t.Fatalf("--%s is missing or hidden from --help", name)
+		}
 	}
-	if !f.Hidden {
-		t.Fatal("--attach is visible in --help; it stays hidden until the HTTP guides document joins")
+	if !strings.Contains(cmd.Long, "postgres_query('sok'") || !strings.Contains(cmd.Long, `{"embed":`) {
+		t.Fatal("ronja query's help has no ranked join with an embed value")
+	}
+}
+
+// Each --params element reaches the request as the JSON it was written as.
+func TestQueryParamsReachTheBody(t *testing.T) {
+	q := newQueryServer(t)
+	q.answer = api.QueryResult{Result: sampleCSV, RowCount: 2}
+	signInTo(t, q.URL())
+
+	if _, err := runCLI(t, t.TempDir(), "query", "--params", `["SE", 9007199254740993, {"embed": "late delivery"}]`, "SELECT $1, $2, $3"); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	got := q.only().Params
+	want := []string{`"SE"`, `9007199254740993`, `{"embed":"late delivery"}`}
+	if len(got) != len(want) {
+		t.Fatalf("params = %s, want %v", got, want)
+	}
+	for i := range want {
+		if string(got[i]) != want[i] {
+			t.Fatalf("params[%d] = %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
+func TestQueryParamsRefusesANonArray(t *testing.T) {
+	q := newQueryServer(t)
+	signInTo(t, q.URL())
+	_, err := runCLI(t, t.TempDir(), "query", "--params", `{"a": 1}`, "SELECT $1")
+	if err == nil || !strings.Contains(err.Error(), "--params") {
+		t.Fatalf("want a usage error naming --params, got %v", err)
+	}
+	if len(q.inputs) != 0 {
+		t.Fatalf("a refused --params still sent %d request(s)", len(q.inputs))
+	}
+}
+
+func TestQueryWithoutParamsSendsNoParamsKey(t *testing.T) {
+	q := newQueryServer(t)
+	q.answer = api.QueryResult{Result: sampleCSV, RowCount: 2}
+	signInTo(t, q.URL())
+
+	if _, err := runCLI(t, t.TempDir(), "query", "SELECT 1"); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if _, ok := q.raws[0]["params"]; ok {
+		t.Fatalf("a query without --params sent a params key: %v", q.raws[0])
 	}
 }

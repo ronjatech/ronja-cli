@@ -232,8 +232,9 @@ type pullPlan struct {
 	// leaves as they are: the live row has not moved, so there is nothing to
 	// absorb, and the next apply deploys them.
 	kept []string
-	// leftAlone is a plan that writes nothing and anchors nothing: the whole
-	// unit is the folder's own change (kept).
+	// leftAlone is a plan whose whole unit is the folder's own change (kept):
+	// it writes nothing, unless a tag name removed in Ronja leaves ronja.json,
+	// which its anchor then records (pullDriftedManifestTags).
 	leftAlone bool
 }
 
@@ -367,7 +368,7 @@ func runPull(ctx context.Context, kind wfdir.Kind, dir string, opts pullOptions)
 		f.Manifest = plan.manifest
 	}
 
-	if plan.leftAlone {
+	if plan.leftAlone && plan.anchor == nil {
 		return report, nil
 	}
 	pending, anchorErr := f.anchorPulled(ctx, plan)

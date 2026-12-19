@@ -216,6 +216,10 @@ type appRemoteReport struct {
 	AccessChanges []accessChange `json:"accessChanges,omitempty"`
 	// Settings names each setting a push would change, on the same terms.
 	Settings []string `json:"settings,omitempty"`
+	// TagsPending and Tags are the ronja.json `tags` list's answer
+	// (manifestTagStatus); nil Tags for a file with no key.
+	TagsPending bool       `json:"tagsPending,omitempty"`
+	Tags        *tagStatus `json:"tags,omitempty"`
 	// RemoteAccess is what the server currently grants, for context alongside
 	// the changes.
 	RemoteAccess string `json:"remoteAccess,omitempty"`
@@ -305,6 +309,7 @@ func appRemoteStatus(ctx context.Context, resolved *config.Resolved, f *folder) 
 	// one a reader means by "the app", whoever happens to have a draft open.
 	pageURL := target.App.URL
 	out.Lifecycle = target.App.Lifecycle
+	out.Tags, out.TagsPending = manifestTagStatus(ctx, client, f, target.App.ID, target.App.Lifecycle)
 	// The LIVE app's generation, not the draft's, for the same reason pageURL
 	// is the app's page: this is the row the binding names. A draft that has
 	// been migrated and not yet published has not changed what the app IS.
@@ -493,6 +498,7 @@ func printAppStatus(r *appStatusReport) {
 			fmt.Fprintf(out, "    access:     %s\n", r.Remote.RemoteAccess)
 		}
 		printAppUpdates(out, r.Remote.liveID, r.Remote.Updates)
+		printTagStatus(out, "    ", r.Remote.Tags, "data app")
 	}
 
 	if len(r.Remote.AccessChanges) > 0 {

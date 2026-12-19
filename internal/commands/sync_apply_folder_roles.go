@@ -8,19 +8,21 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
-// THE FOLDER ROLES a dry run says each unit gives: for an automation file and
-// a data app folder that declare `allowedFolders`, each entry the live row's
-// list does not already cover, as the file names it (addedFolderRoles); for a
-// workflow, each role publishing its code gives beside the live workflow, as
-// POST /workflow/validate's folderRoles forecasts it, on the Folder its grant
-// lands on. A create gives every entry. A change list shows them to the person
-// approving, and its deploy's re-plan is held to them
-// (echangelist.CompareFolderRoles), so no Folder role deploys that the person
-// was not shown.
+// THE FOLDER ROLES a dry run says each unit gives: for an automation file, an
+// Agent's settings file and a data app folder that declare `allowedFolders`,
+// each entry the live row's list does not already cover, as the file names it
+// (addedFolderRoles); for a workflow, each role publishing its code gives
+// beside the live workflow, as POST /workflow/validate's folderRoles
+// forecasts it, on the Folder its grant lands on. A create gives every entry.
+// A change list shows them to the person approving, and its deploy's re-plan
+// is held to them (echangelist.CompareFolderRoles), so no Folder role deploys
+// that the person was not shown.
 //
-// Reads only. A live row that can't be read, or that the read does not hold,
-// is taken as listing nothing, so every declared entry is shown: the click
-// lets a unit give fewer roles than the plan shows, never more.
+// Reads only. A live automation or app that can't be read, or that the read
+// does not hold, is taken as listing nothing, so every declared entry is
+// shown: the click lets a unit give fewer roles than the plan shows, never
+// more. A live Agent that can't be read leaves the line unknown instead
+// (noteAgentFolderRoles).
 
 // syncReasonNoFolderRoles — the instance is older than this CLI's Folder
 // roles: it answered validate with no folderRoles at all, so nothing can say
@@ -71,7 +73,7 @@ type syncFolderRole struct {
 }
 
 // noteFolderRoles fills in a dry run's Folder roles for a planned automation,
-// data app or workflow folder.
+// Agent, data app or workflow folder.
 func noteFolderRoles(ctx context.Context, plan *plannedFolder) {
 	if plan.f == nil {
 		return
@@ -79,6 +81,8 @@ func noteFolderRoles(ctx context.Context, plan *plannedFolder) {
 	switch plan.f.Kind.Name {
 	case wfdir.KindAutomation:
 		noteAutomationFolderRoles(ctx, plan)
+	case wfdir.KindAgent:
+		noteAgentFolderRoles(ctx, plan)
 	case wfdir.KindDataApp:
 		noteAppFolderRoles(ctx, plan)
 	case wfdir.KindWorkflow:
@@ -130,6 +134,45 @@ func noteAutomationFolderRoles(ctx context.Context, plan *plannedFolder) {
 		}
 		var live []api.FolderListEntry
 		if row := rows[u.ID]; u.ID != "" && row != nil {
+			live = row.AllowedFolders
+		}
+		u.FolderRoles = addedFolderRoles(*file.AllowedFolders, live, machineRoleCovers, f.Binding.FeatureID)
+	}
+}
+
+// noteAgentFolderRoles names each written Agent's Folder roles as an
+// automation's are named (add covers read). A settings file or live Agent
+// that can't be read leaves the line unknown, naming why: propose and the
+// click each read the live Agent, so a guess on one side would refuse on the
+// other as a difference in roles.
+func noteAgentFolderRoles(ctx context.Context, plan *plannedFolder) {
+	line, f := &plan.line, plan.f
+	files, _, err := readAgentFolder(f.Root)
+	if err != nil {
+		unknownFolderRoles(line, syncReasonUnreadable, fmt.Sprintf("could not read the Agent files to say which Folder roles they give: %v — nothing was written", err))
+		return
+	}
+	parsed, problems := files.parse()
+	for i := range line.Units {
+		u := &line.Units[i]
+		if !givesWrites(*u) {
+			continue
+		}
+		if err := problems[u.Path]; err != nil {
+			unknownFolderRoles(line, syncReasonUnreadable, fmt.Sprintf("%s can't be read as an Agent, so nothing can say which Folder roles it gives: %v — nothing was written", u.Path, err))
+			continue
+		}
+		file := parsed[u.Path]
+		if file == nil || file.AllowedFolders == nil {
+			continue
+		}
+		var live []api.FolderListEntry
+		if u.ID != "" {
+			row, err := plan.agentRow(ctx, u.ID)
+			if err != nil {
+				unknownFolderRoles(line, syncReasonLookupFailed, fmt.Sprintf("could not read Agent %s to say which Folder roles %s gives: %v — nothing was written", u.ID, u.Path, err))
+				continue
+			}
 			live = row.AllowedFolders
 		}
 		u.FolderRoles = addedFolderRoles(*file.AllowedFolders, live, machineRoleCovers, f.Binding.FeatureID)

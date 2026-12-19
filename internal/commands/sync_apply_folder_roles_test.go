@@ -2,10 +2,12 @@ package commands
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ronjatech/ronja-cli/internal/api"
@@ -216,5 +218,83 @@ func TestAutomationFolderRolesOfAnUnreadableFileAreUnknown(t *testing.T) {
 				t.Fatalf("line %+v, want unknown %s saying %q", line, syncReasonUnreadable, c.want)
 			}
 		})
+	}
+}
+
+// An Agent's Folder roles are each entry of its file's list the live Agent's
+// does not cover, add covering read, as an automation's: a new Agent gives
+// every entry, and one holding add on Reports whose file keeps read there
+// gives only its new read of Inbox. The comparison and the roles read the
+// live Agent once between them, so they can't disagree about it.
+func TestDryRunNamesTheFolderRolesAnAgentGives(t *testing.T) {
+	f := newFakeAgentInstance(t)
+	signInAgent(t, f)
+	yes := true
+	f.decide = &yes
+	f.folders = map[string]string{"Inbox": "fld-inbox", "Reports": "fld-reports"}
+	f.AddAgent(&api.Agent{ID: agentTriageID, Name: "triage", Prompt: "Hi.\n",
+		AllowedFolders: []api.FolderListEntry{{Folder: "Reports", FolderID: "fld-reports", Role: api.FolderRoleAdd}}})
+	root := agentFolder(t, f, map[string]string{
+		"triage.json": `{"allowedFolders": [{"folder": "Reports", "role": "read"}, {"folder": "Inbox", "role": "read"}]}`, "triage.md": "Hi.\n",
+		"intake.json": `{"allowedFolders": [{"folder": "Inbox", "role": "read"}]}`, "intake.md": "Hi.\n",
+	}, map[string]string{"triage.json": agentTriageID}, map[string]string{"triage.json": anchoredAt(baseTime)}, nil, nil)
+	var reads atomic.Int64
+	f.hook.route = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/agent/"+agentTriageID {
+			reads.Add(1)
+		}
+		return false
+	}
+
+	report := dryRunAgents(t, root, "--allow-create")
+	if len(report.Folders) != 1 || report.Folders[0].Verdict != verdictApplied {
+		t.Fatalf("the dry run: %+v", report.Folders)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("the dry run read Agent %s %d times, want once", agentTriageID, n)
+	}
+	inbox := []syncFolderRole{{Folder: "Inbox", Feature: "collection-1", Role: api.FolderRoleRead}}
+	want := map[string][]syncFolderRole{"triage.json": inbox, "intake.json": inbox}
+	for _, u := range report.Folders[0].Units {
+		if !reflect.DeepEqual(u.FolderRoles, want[u.Path]) {
+			t.Errorf("%s (%s) gives %+v, want %+v", u.Path, u.Action, u.FolderRoles, want[u.Path])
+		}
+		delete(want, u.Path)
+	}
+	if len(want) != 0 {
+		t.Fatalf("units %+v lack %v", report.Folders[0].Units, want)
+	}
+}
+
+// A live Agent that can't be read leaves its folder's line unknown, naming
+// why, rather than showing every entry: propose and the click each read it,
+// so a guess on one side would refuse on the other with a misleading
+// difference in roles.
+func TestAgentFolderRolesOfAnUnreadableAgentAreUnknown(t *testing.T) {
+	f := newFakeAgentInstance(t)
+	signInAgent(t, f)
+	yes := true
+	f.decide = &yes
+	f.folders = map[string]string{"Inbox": "fld-inbox"}
+	f.AddAgent(&api.Agent{ID: agentTriageID, Name: "triage", Prompt: "Hi.\n"})
+	root := agentFolder(t, f, map[string]string{
+		"triage.json": `{"allowedFolders": [{"folder": "Inbox", "role": "read"}]}`, "triage.md": "Hi.\n",
+	}, map[string]string{"triage.json": agentTriageID}, map[string]string{"triage.json": anchoredAt(baseTime)}, nil, nil)
+	f.hook.route = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/agent/"+agentTriageID {
+			return false
+		}
+		http.Error(w, `{"error":"unavailable"}`, http.StatusServiceUnavailable)
+		return true
+	}
+
+	report := dryRunAgents(t, root)
+	if len(report.Folders) != 1 {
+		t.Fatalf("the dry run: %+v", report.Folders)
+	}
+	line := report.Folders[0]
+	if line.Verdict != verdictUnknown || line.Reason != syncReasonLookupFailed ||
+		!strings.Contains(line.Detail, "could not read Agent "+agentTriageID) || !strings.Contains(line.Detail, "triage.json") {
+		t.Fatalf("line %+v, want unknown %s naming the Agent it could not read", line, syncReasonLookupFailed)
 	}
 }

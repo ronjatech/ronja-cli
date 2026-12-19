@@ -375,11 +375,15 @@ func statusVerdictOfFolder(ctx context.Context, folder discoveredFolder, resolve
 			return unknownVerdict("%v", err)
 		}
 		verdict := verdictOfAppStatus(report, local, adoptedPullCommand(folder))
+		var tags *tagStatus
+		if report.Remote != nil {
+			tags = report.Remote.Tags
+		}
 		if report.Baseline == nil {
-			return answeredByLive(ctx, folder, report.opened, verdict)
+			return tagsUnheld(answeredByLive(ctx, folder, report.opened, verdict), tags)
 		}
 		if report.Remote != nil && report.Remote.Draft != nil {
-			return heldByLive(ctx, folder, report.opened, verdict, report.Remote.Draft.ID)
+			return tagsUnheld(heldByLive(ctx, folder, report.opened, verdict, report.Remote.Draft.ID), tags)
 		}
 		return verdict
 	case wfdir.KindAutomation:
@@ -415,10 +419,10 @@ func statusVerdictOfFolder(ctx context.Context, folder discoveredFolder, resolve
 		}
 		verdict := verdictOfWorkflowStatus(report, local, adoptedPullCommand(folder))
 		if report.Baseline == nil {
-			return answeredByLive(ctx, folder, report.opened, verdict)
+			return tagsUnheld(answeredByLive(ctx, folder, report.opened, verdict), remoteTags(report.Remote))
 		}
 		if report.Remote != nil && report.Remote.Draft != nil {
-			return heldByLive(ctx, folder, report.opened, verdict, report.Remote.Draft.ID)
+			return tagsUnheld(heldByLive(ctx, folder, report.opened, verdict, report.Remote.Draft.ID), report.Remote.Tags)
 		}
 		return verdict
 	default:
@@ -460,6 +464,25 @@ func answeredByLive(ctx context.Context, folder discoveredFolder, f *folder, ver
 	}
 	return driftedVerdict("no local baseline here, and the live %s differs from this folder — `ronja sync apply --dry-run` says what a deploy would change; if the change was made in Ronja, `%s pull` takes it into this folder",
 		folder.Kind.Label, folder.Kind.Command)
+}
+
+// tagsUnheld is a verdict answeredByLive or heldByLive made clean from the
+// live row's files, while the row's tags differ from ronja.json's list: tags
+// are not drafted, so a push changes them whatever the files hold. A failed
+// tag read makes it unknown, never clean; a tag removed in Ronja, drifted.
+func tagsUnheld(verdict folderVerdict, tags *tagStatus) folderVerdict {
+	if verdict.Verdict != verdictClean || tags == nil {
+		return verdict
+	}
+	switch tags.State {
+	case tagStatePending, tagStateWaiting:
+		return driftedVerdict("%s; but a push would change the %s", verdict.Detail, tagsChange(tags))
+	case tagStateUnread:
+		return unknownVerdict("%s; but the tags %s lists could not be read (%s)", verdict.Detail, wfdir.ManifestName, tags.Reason)
+	case tagStateDrifted:
+		return driftedVerdict("%s; but the %s", verdict.Detail, driftedTagsChange(tags))
+	}
+	return verdict
 }
 
 // heldByLive re-answers a DRIFTED adopted workflow, data-app or module folder whose

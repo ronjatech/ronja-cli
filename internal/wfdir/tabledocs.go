@@ -8,7 +8,8 @@ import (
 // A docs sidecar, `tables/<alias>.json` in a pipeline folder, documents a table
 // the folder does NOT build with the `{description, columns}` shape of a
 // `-- @table` header (see internal/tabledocs); the design is in cli/README.md,
-// "Documentation — two carriers, one contract".
+// "Documentation — two carriers, one contract". A file named by a `.sql`
+// file's stem instead holds only that built table's `tags`.
 //
 // The header and the sidecar must be disjoint, and that is enforced on the id a
 // sidecar resolves to (the builtBy check in resolveTableDocsSidecars), not on

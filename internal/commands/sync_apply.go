@@ -339,6 +339,9 @@ type syncApplyUnitReport struct {
 	// FolderRoles are the Folder roles the unit's Folder list gives beside
 	// live (sync_apply_folder_roles.go). In a dry run only.
 	FolderRoles []syncFolderRole `json:"folderRoles,omitempty"`
+	// tags is the tag change Detail names (withTagsChange), kept for a Detail
+	// rewritten after the comparison.
+	tags string
 	// notCompared is why a table unit's comparison with live failed.
 	notCompared string
 }
@@ -812,6 +815,8 @@ type plannedFolder struct {
 	// automations is the stack feature's automations, listed once for a dry
 	// run's automation folder (automationRows).
 	automations *automationListing
+	// agents is each live Agent a dry run read, by id (agentRow).
+	agents map[string]*agentRead
 	// newFolders are the Folders this run creates that a data-app folder's
 	// Folder list names, which its dry-run compile reads as pending.
 	newFolders []api.PendingName
@@ -833,6 +838,27 @@ func (plan *plannedFolder) automationRows(ctx context.Context) (map[string]*api.
 		plan.automations = &automationListing{rows: rows, err: err}
 	}
 	return plan.automations.rows, plan.automations.err
+}
+
+// agentRead is one read of a live Agent, or why it failed.
+type agentRead struct {
+	row *api.Agent
+	err error
+}
+
+// agentRow reads the live Agent id once for the folder, remembering a
+// failure, so the dry run's comparison and its Folder roles read one row.
+func (plan *plannedFolder) agentRow(ctx context.Context, id string) (*api.Agent, error) {
+	read, ok := plan.agents[id]
+	if !ok {
+		row, err := plan.f.client().GetAgent(ctx, id)
+		read = &agentRead{row: row, err: err}
+		if plan.agents == nil {
+			plan.agents = map[string]*agentRead{}
+		}
+		plan.agents[id] = read
+	}
+	return read.row, read.err
 }
 
 // markApplyInterrupted finishes the lines of folders the run never got to.
@@ -1058,6 +1084,14 @@ func planOneFolder(ctx context.Context, folder discoveredFolder,
 		}
 	}
 	markManagedUnits(f, line.Units)
+	if f.Kind.Name == wfdir.KindPipeline && !flagSyncDryRun {
+		// Listed before the push, so a folder refused from here on, before it
+		// writes, still reports them. A dry run lists them with its comparison instead
+		// (comparePipelineUnits).
+		docs, _ := listDocsUnits(f)
+		checks, _ := listChecksUnits(f, f.live(f.State.For(f.Baseline())), files)
+		line.Units = append(append(line.Units, docs...), checks...)
+	}
 	if flagSyncDryRun {
 		if r := backfillHeldElsewhere(ctx, f); r != nil {
 			return refuse(r.Reason, "%s", r.Detail)
@@ -1217,8 +1251,8 @@ func runPlannedFolder(ctx context.Context, plan *plannedFolder) {
 			refuse(r.Reason, "%s: %s", err.Error(), detail)
 		}
 	case errors.As(err, &tagsErr):
-		// The SQL was published and a metric's tag half did not apply — asked
-		// before the checks, which it may carry too. Split as the checks are: a
+		// The folder's own writes landed and the tags of one or more of its files
+		// did not — asked before the checks, which it may carry too. Split as the checks are: a
 		// tag write that got no answer may have landed.
 		if tagsErr.cause != nil {
 			unknown(syncReasonTagsNotApplied, "%s", err.Error())
@@ -1337,13 +1371,12 @@ const (
 	// live: checks are ungoverned and advisory, so their leg never holds a table
 	// deploy back, and the run still exits non-zero until it is settled.
 	syncReasonChecksNotApplied = "checks_not_applied"
-	// syncReasonTagsNotApplied — a pipeline folder's SQL was published (or had
-	// nothing to publish) and the tag half of one or more metric files did not
-	// apply: a failure that says nothing lasting about the file, which the next
-	// run retries. Its own reason on the checks precedent: tags are not drafted,
-	// so their leg never holds the SQL publish back, and the run still exits
-	// non-zero until it lands. When the checks leg failed too, this reason wins
-	// and the detail names both.
+	// syncReasonTagsNotApplied — a folder's own writes landed (or it had nothing
+	// to write) and the tags of one or more of its files did not apply. Its own
+	// reason on the checks precedent: tags are not drafted, so their leg never
+	// holds the code back, and the run still exits non-zero until it lands.
+	// When the checks leg failed too, this reason wins and the detail names
+	// both.
 	syncReasonTagsNotApplied = "tags_not_applied"
 )
 
@@ -1556,6 +1589,9 @@ func describeAgainstLive(ctx context.Context, plan *plannedFolder) {
 	if adopting && !errors.As(c.refusal, new(appFilesRefusal)) {
 		return
 	}
+	var tagUnit syncApplyUnitReport
+	tagsHeld := compareFolderTags(ctx, f, &tagUnit)
+	line.Units[0].tags = tagUnit.tags
 	switch {
 	case err != nil:
 		line.Verdict, line.Reason, line.Detail = verdictUnknown, syncReasonLookupFailed, err.Error()
@@ -1587,6 +1623,12 @@ func describeAgainstLive(ctx context.Context, plan *plannedFolder) {
 			line.Units[0].Detail = "settings: " + strings.Join(c.settings, "; ")
 		}
 	}
+	u := &line.Units[0]
+	if !tagsHeld && u.Action == string(applyActionUnchanged) {
+		u.Action, u.Detail = string(applyActionUpdate), ""
+		line.Detail = fmt.Sprintf("would change the tags of the %s, whose live files already hold this folder", f.Kind.Label)
+	}
+	u.Detail = joinDetail(u.Detail, tagUnit.Detail)
 	if records := claimsRecorded(line.Claims); len(records) > 0 {
 		line.Detail += "; apply " + joinAnd(records)
 	}
@@ -1703,7 +1745,7 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		// read as "only the checks" and go on to commit.
 		//
 		// The TAG leg is the same, for the same reason: tags sit on the live
-		// metric and are not drafted, so a tag half that failed — an
+		// metric or table and are not drafted, so a tag half that failed — an
 		// organization with no tag route yet, a role 403, a 5xx — publishes the
 		// SQL anyway and comes back as tags_not_applied after it.
 		var pushChecks *checksNotAppliedError
@@ -1763,16 +1805,16 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 			return "", created, false, notes, summaryOf(published, pubErr)
 		}
 		// A TAG change is deployed by the push itself — tags sit on the live
-		// metric and are not drafted — so it is said here, where "no draft was
-		// staged" would otherwise read as "nothing was deployed".
+		// metric or table and are not drafted — so it is said here, where "no
+		// draft was staged" would otherwise read as "nothing was deployed".
 		tagged := countPipelineTagsApplied(push)
 		if published.Nothing {
 			detail := fmt.Sprintf("pushed %d %s; no draft was staged to publish", pushed, plural(pushed, "file"))
 			if tagged > 0 {
-				detail = fmt.Sprintf("changed the tags on %d %s; no draft was staged to publish", tagged, plural(tagged, "metric"))
+				detail = fmt.Sprintf("changed the tags on %d %s; no draft was staged to publish", tagged, plural(tagged, "resource"))
 				if pushed > 0 {
 					detail = fmt.Sprintf("pushed %d %s and changed the tags on %d %s; no draft was staged to publish",
-						pushed, plural(pushed, "file"), tagged, plural(tagged, "metric"))
+						pushed, plural(pushed, "file"), tagged, plural(tagged, "resource"))
 				}
 			}
 			if err := tagsNotAppliedAfter(detail, nil, pushTags, checksNotAppliedAfter(detail, nil, pushChecks, pubChecks)); err != nil {
@@ -1805,7 +1847,7 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		}
 		detail := fmt.Sprintf("pushed and published %d %s", live, plural(live, "table"))
 		if tagged > 0 {
-			detail += fmt.Sprintf(", and changed the tags on %d %s", tagged, plural(tagged, "metric"))
+			detail += fmt.Sprintf(", and changed the tags on %d %s", tagged, plural(tagged, "resource"))
 		}
 		if err := tagsNotAppliedAfter(detail, livePaths, pushTags, checksNotAppliedAfter(detail, livePaths, pushChecks, pubChecks)); err != nil {
 			return "", created, false, notes, err
@@ -1820,16 +1862,23 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		push, pushErr := runAutomationPush(ctx, f, automationPushOptions{RequireAnchor: f.managed != nil})
 		created, written := countAutomationWrites(push)
 		out.automationFiles(push)
-		if pushErr != nil {
-			return "", created, false, notes, summaryOf(push, pushErr)
-		}
-		if push.UpToDate {
-			return applyNothingToPush, created, false, notes, nil
-		}
 		// WRITTEN, not enumerated. push.Files carries one entry per file including
 		// the `unchanged` ones, and "wrote 9 automations" about a run that wrote
 		// one is the report over-claiming on the line an operator reads first.
-		return fmt.Sprintf("wrote %d %s", written, plural(written, "automation")), created, false, notes, nil
+		detail := fmt.Sprintf("wrote %d %s", written, plural(written, "automation"))
+		if written == 0 && push != nil {
+			detail = tagsOnlyDetail("automation", nil, tagResultsOf(push.taggedFiles())...)
+		}
+		// Every automation landed and only a tag list did not: said as
+		// tags_not_applied after what was written, as the pipeline arm does.
+		pushTags, pushErr := tagsLegOf(ctx, pushErr)
+		if pushErr != nil {
+			return "", created, false, notes, summaryOf(push, pushErr)
+		}
+		if pushTags != nil {
+			return "", created, false, notes, tagsNotAppliedAfter(detail, nil, pushTags, nil)
+		}
+		return detail, created, false, notes, nil
 
 	case wfdir.KindAgent:
 		// No draft to publish: an update lands live, or the draft a
@@ -1838,13 +1887,18 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		created, written := countAgentWrites(push)
 		out.agentFiles(push)
 		notes = append(notes, agentFileNotes(push)...)
+		detail := fmt.Sprintf("wrote %d %s", written, plural(written, "Agent"))
+		if written == 0 && push != nil {
+			detail = tagsOnlyDetail("Agent", nil, tagResultsOf(push.taggedFiles())...)
+		}
+		pushTags, pushErr := tagsLegOf(ctx, pushErr)
 		if pushErr != nil {
 			return "", created, false, notes, summaryOf(push, pushErr)
 		}
-		if written == 0 {
-			return applyNothingToPush, created, false, notes, nil
+		if pushTags != nil {
+			return "", created, false, notes, tagsNotAppliedAfter(detail, nil, pushTags, nil)
 		}
-		return fmt.Sprintf("wrote %d %s", written, plural(written, "Agent")), created, false, notes, nil
+		return detail, created, false, notes, nil
 
 	case wfdir.KindDataApp:
 		push, pushErr := runAppPush(ctx, f, appPushOptions{Validate: true, LiveFirst: true, Apply: true})
@@ -1866,15 +1920,22 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 				notes = append(notes, formatLintWarning(w))
 			}
 		}
+		// The TAG leg publishes past, as the pipeline arm's does: tags sit on
+		// the live app and are not drafted.
+		pushTags, pushErr := tagsLegOf(ctx, pushErr)
 		if pushErr != nil {
 			return "", created, false, notes, pushErr
 		}
 		if push.UpToDate && !draftAwaitsPublish(push.DraftID, push.DraftPreexisted) {
-			return applyNothingToPush, created, false, notes, nil
+			return tagsOnlyDetail("app", pushTags, push.Tags), created, false, notes, tagsNotAppliedAfter(tagsOnlyDetail("app", nil, push.Tags), nil, pushTags, nil)
 		}
 		published, pubErr := runAppPublish(ctx, f, true, true)
+		pubTags, pubErr := tagsLegOf(ctx, pubErr)
 		if pubErr != nil {
 			return "", created, false, notes, pubErr
+		}
+		if pushTags == nil {
+			pushTags = pubTags
 		}
 		// ⚠️ REACHABLE, and NOT merely defensive. --no-request-review closes the
 		// publishRouting leg, but runAppPublish sets outcomeSubmittedForReview a
@@ -1885,6 +1946,9 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		// `applied` for an app that only became somebody's proposal.
 		if published.Outcome == outcomeSubmittedForReview {
 			return "the draft was submitted for review by an admin or a maintainer of the feature rather than committed, so this folder is NOT live", created, true, notes, nil
+		}
+		if err := tagsNotAppliedAfter(published.Detail, nil, pushTags, nil); err != nil {
+			return "", created, false, notes, err
 		}
 		return published.Detail, created, false, notes, nil
 
@@ -1930,23 +1994,71 @@ func applyFolder(ctx context.Context, f *folder, out *applyFolderOut) (detail st
 		if push != nil && push.RuntimePinned {
 			notes = append(notes, runtimePinnedNote(push.RuntimeVersion))
 		}
+		pushTags, pushErr := tagsLegOf(ctx, pushErr)
 		if pushErr != nil {
 			return "", created, false, notes, pushErr
 		}
 		if push.UpToDate && !draftAwaitsPublish(push.DraftID, push.DraftPreexisted) {
-			return applyNothingToPush, created, false, notes, nil
+			return tagsOnlyDetail("workflow", pushTags, push.Tags), created, false, notes, tagsNotAppliedAfter(tagsOnlyDetail("workflow", nil, push.Tags), nil, pushTags, nil)
 		}
 		published, pubErr := runPublish(ctx, f, publishOptions{NoRequestReview: true, CheckDraft: true})
+		pubTags, pubErr := tagsLegOf(ctx, pubErr)
 		if pubErr != nil {
 			return "", created, false, notes, pubErr
 		}
+		if pushTags == nil {
+			pushTags = pubTags
+		}
 		if published.Outcome == outcomeSubmittedForReview {
 			return "the draft was submitted for review by an admin or a maintainer of the feature rather than committed, so this folder is NOT live", created, true, notes, nil
+		}
+		if err := tagsNotAppliedAfter(published.Detail, nil, pushTags, nil); err != nil {
+			return "", created, false, notes, err
 		}
 		return published.Detail, created, false, notes, nil
 	default:
 		return "", 0, false, nil, fmt.Errorf("apply has no arm for folder kind %q", f.Kind.Name)
 	}
+}
+
+// tagsLegOf splits a workflow's or data app's tag failure off a push or a
+// publish whose own write landed, so the arm carries on and reports it after.
+// Never on a cancelled context.
+func tagsLegOf(ctx context.Context, err error) (*tagsNotAppliedError, error) {
+	var tags *tagsNotAppliedError
+	if err != nil && ctx.Err() == nil && errors.As(err, &tags) {
+		return tags, nil
+	}
+	return nil, err
+}
+
+func tagResultsOf(files []fileTags) []*tagResult {
+	out := make([]*tagResult, 0, len(files))
+	for _, file := range files {
+		out = append(out, file.Tags)
+	}
+	return out
+}
+
+// tagsOnlyDetail is an up-to-date folder's line: nothing to push, unless the
+// tags of its files' live rows changed.
+func tagsOnlyDetail(noun string, failed *tagsNotAppliedError, tags ...*tagResult) string {
+	if failed != nil {
+		return ""
+	}
+	var applied []*tagResult
+	for _, t := range tags {
+		if t != nil && t.Outcome == tagOutcomeApplied {
+			applied = append(applied, t)
+		}
+	}
+	switch len(applied) {
+	case 0:
+		return applyNothingToPush
+	case 1:
+		return fmt.Sprintf("changed the tags on the live %s (%s); its code was already up to date", noun, describeTagChange(applied[0].Added, applied[0].Removed))
+	}
+	return fmt.Sprintf("changed the tags on %d live %s; their code was already up to date", len(applied), plural(len(applied), noun))
 }
 
 // draftAwaitsPublish answers the ONE question
@@ -2066,13 +2178,13 @@ func countPipelinePushed(push *pipelinePushResult) int {
 	return n
 }
 
-// countPipelineTagsApplied counts the metrics whose TAGS this push changed.
+// countPipelineTagsApplied counts the metrics and table files whose TAGS this push changed.
 // Counted apart from countPipelinePushed, which counts .sql files: a tag change
 // stages nothing and so is invisible to every count the publish leg reports.
 func countPipelineTagsApplied(push *pipelinePushResult) int {
 	n := 0
-	for _, metric := range push.Metrics {
-		if metric.Tags != nil && metric.Tags.Outcome == tagOutcomeApplied {
+	for _, file := range push.taggedFiles() {
+		if file.Tags != nil && file.Tags.Outcome == tagOutcomeApplied {
 			n++
 		}
 	}

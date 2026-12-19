@@ -160,6 +160,8 @@ type automationFileResult struct {
 	Changed []string `json:"changed,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	Notes   []string `json:"notes,omitempty"`
+	// Tags is what this push did about the file's `tags`, nil with no key.
+	Tags *tagResult `json:"tags,omitempty"`
 
 	// infrastructural records that this file's write failed for a reason that has
 	// nothing to do with the file — a transport error, a 429, or a 5xx. Not
@@ -257,6 +259,9 @@ func runAutomationPush(ctx context.Context, f *folder, opts automationPushOption
 		}
 		return nil, fmt.Errorf("these files are not valid automation declarations, so nothing was pushed:\n    %s",
 			strings.Join(lines, "\n    "))
+	}
+	if err := refuseTagsWithNoStack(f, parsed); err != nil {
+		return nil, err
 	}
 	aliases := checkAliases(f.Manifest, f.selection(), f.Codec, local,
 		folderStems(f.Kind, local), folderFieldRefs(f.Kind, f.Root, local))
@@ -394,6 +399,16 @@ func runAutomationPush(ctx context.Context, f *folder, opts automationPushOption
 			return result, errors.New(interruptedMessage)
 		}
 		file := pushOneAutomation(ctx, client, f, path, resolvedFiles[path], rows, opts)
+		// The tags once the row is known, the unchanged one included; never on
+		// a refusal, and never on a pull, which writes nothing.
+		if file.Outcome != automationOutcomeRefused && file.Outcome != automationOutcomePending && file.AutomationID != "" {
+			tagged, record := automationTaggedFile(path, resolvedFiles[path], file.AutomationID), f.tagRecordOf(path, file.AutomationID)
+			if opts.Pull {
+				recordHeldTags(ctx, client, tagged, record)
+			} else {
+				file.Tags = reconcileTags(ctx, client, tagged, record)
+			}
+		}
 		result.Files = append(result.Files, file)
 		attempted++
 		// Saved after EVERY file, success or failure: a push that dies half way
@@ -450,10 +465,22 @@ func runAutomationPush(ctx context.Context, f *folder, opts automationPushOption
 		}
 		return result, fmt.Errorf("%s%s", result.Error, listFailedFiles(result.failedFiles()))
 	}
+	if err := tagsNotAppliedIn(result.taggedFiles()); err != nil {
+		result.Error = err.Error()
+		return result, err
+	}
 	return result, nil
 }
 
 // failedFiles are the files behind the summary's count.
+func (r *automationPushResult) taggedFiles() []fileTags {
+	var out []fileTags
+	for _, file := range r.Files {
+		out = append(out, fileTags{file.Path, file.Tags})
+	}
+	return out
+}
+
 func (r *automationPushResult) failedFiles() []failedFile {
 	var out []failedFile
 	for _, file := range r.Files {
@@ -466,7 +493,7 @@ func (r *automationPushResult) failedFiles() []failedFile {
 
 func anyAutomationWritten(files []automationFileResult) bool {
 	for _, file := range files {
-		if file.Outcome != automationOutcomeUnchanged {
+		if file.Outcome != automationOutcomeUnchanged || !tagsSettled(file.Tags) {
 			return true
 		}
 	}
@@ -680,6 +707,26 @@ func recordAutomation(f *folder, path string, row *api.Automation) {
 		return
 	}
 	f.Lock.SetAutomationSeen(f.Stack, path, row.ID, row.Stamp())
+}
+
+// refuseTagsWithNoStack refuses a `tags` key in a folder with no named stack,
+// which has nowhere to record the tags it applied (see recordAutomation): its
+// list could add a tag and never remove one.
+func refuseTagsWithNoStack(f *folder, parsed map[string]*automationFile) error {
+	if f.Stack != "" {
+		return nil
+	}
+	var tagged []string
+	for _, path := range sortedKeys(parsed) {
+		if parsed[path].Tags != nil {
+			tagged = append(tagged, path)
+		}
+	}
+	if len(tagged) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s lists tags, but %s names no stack, so nothing can record the tags a push applies and a name deleted from the list would never be removed. Nothing was pushed: name a stack with --stack <name> so removals can be recorded, or drop the \"tags\" key",
+		strings.Join(tagged, ", "), wfdir.ManifestName)
 }
 
 // recordAutomationName records the name a row holds as the one this folder agrees
@@ -902,8 +949,14 @@ func printAutomationPushReport(r *automationPushResult) {
 		for _, note := range file.Notes {
 			fmt.Fprintf(out, "            note: %s\n", note)
 		}
+		printTagResult(out, file.Tags)
 	}
 	if r.UpToDate {
 		fmt.Fprintf(out, "\n  Everything already matches.\n")
 	}
+}
+
+// automationTaggedFile is an automation file's `tags` list on row id.
+func automationTaggedFile(path string, file *automationFile, id string) taggedFile {
+	return taggedFile{Path: path, Tags: file.Tags, Kind: api.TagTargetAutomation, Noun: "automation", ID: id}
 }

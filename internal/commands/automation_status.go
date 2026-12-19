@@ -232,6 +232,10 @@ type automationRowReport struct {
 	// a reader looking for an instance that would not answer, and would hide the
 	// orphan sentence the verdict has for exactly this case.
 	Orphan bool `json:"orphan,omitempty"`
+	// TagsPending and Tags are the file's `tags` list's answer; nil Tags for
+	// a file with no key.
+	TagsPending bool       `json:"tagsPending,omitempty"`
+	Tags        *tagStatus `json:"tags,omitempty"`
 }
 
 // reasonNoAutomationsYet is the one NotCheckedReason that is not a failure to
@@ -355,12 +359,18 @@ func automationRemoteStatus(ctx context.Context, resolved *config.Resolved, f *f
 			out.Automations = append(out.Automations, report)
 			continue
 		}
+		if err := refuseTagsWithNoStack(f, map[string]*automationFile{path: file}); err != nil {
+			report.Problem = fmt.Sprintf("a push would refuse this file: %v", err)
+			out.Automations = append(out.Automations, report)
+			continue
+		}
 		if err := refuseUnpatchableAutomation(&resolvedFile, row); err != nil {
 			report.Problem = fmt.Sprintf("a push would refuse this file: %v", err)
 			out.Automations = append(out.Automations, report)
 			continue
 		}
 		report.Changes, _ = automationDelta(&resolvedFile, row)
+		report.Tags, report.TagsPending = tagStatusOf(ctx, client, automationTaggedFile(path, file, id), f.tagRecordOf(path, id), true)
 		out.Automations = append(out.Automations, report)
 	}
 
@@ -495,6 +505,7 @@ func printAutomationRowStatus(out *os.File, a automationRowReport) {
 	if len(a.Changes) > 0 {
 		fmt.Fprintf(out, "      changes: %s\n", strings.Join(a.Changes, ", "))
 	}
+	printTagStatus(out, "      ", a.Tags, "automation")
 }
 
 // automationStatusVerdict turns the report into an exit code, answering ONE

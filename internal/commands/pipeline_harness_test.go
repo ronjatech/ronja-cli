@@ -249,6 +249,7 @@ type fakePipelineInstance struct {
 	tagState fakeTags
 
 	server *httptest.Server
+	hook   routeHook
 	// Requests records every request served as "METHOD /path", in order. The
 	// cheapest way to assert both that a command avoided a round trip and that it
 	// made the ones it did in the right order — push's topological order above
@@ -370,7 +371,7 @@ func newFakePipelineInstance(t *testing.T) *fakePipelineInstance {
 		defer f.mu.Unlock()
 		f.tables[id].FeatureID = feature
 	}
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.server = httptest.NewServer(f.hook.wrap(f.serve))
 	t.Cleanup(f.server.Close)
 	return f
 }

@@ -241,13 +241,21 @@ func verdictOfPipelineStatus(r *pipelineStatusReport, localFiles int, undeployed
 	var docsPending []string
 	for _, d := range r.Remote.Docs {
 		switch {
+		case d.WillCreate:
 		case d.Problem != "", d.Drift == "", d.Drift == driftUnreadable, d.Drift == driftNoBaseline:
 			delta.Unchecked = append(delta.Unchecked, d.Path)
 		case d.Drift == driftChanged:
 			delta.Remote = append(delta.Remote, d.Path)
 		}
-		if d.Pending {
+		if d.Tags != nil && d.Tags.State == tagStateUnread {
+			delta.Unchecked = append(delta.Unchecked, d.Path)
+		}
+		delta.Remote = append(delta.Remote, tagsDrifted(d.Path, d.Tags)...)
+		switch {
+		case d.Pending:
 			docsPending = append(docsPending, d.Path)
+		case d.TagsPending:
+			docsPending = append(docsPending, d.Path+" ("+tagsChange(d.Tags)+")")
 		}
 	}
 
@@ -285,8 +293,12 @@ func verdictOfPipelineStatus(r *pipelineStatusReport, localFiles int, undeployed
 		if m.Tags != nil && m.Tags.State == tagStateUnread {
 			delta.Unchecked = append(delta.Unchecked, m.Path)
 		}
-		if m.Pending || m.DraftID != "" || m.TagsPending {
+		delta.Remote = append(delta.Remote, tagsDrifted(m.Path, m.Tags)...)
+		switch {
+		case m.Pending || m.DraftID != "":
 			metricsPending = append(metricsPending, m.Path)
+		case m.TagsPending:
+			metricsPending = append(metricsPending, m.Path+" ("+tagsChange(m.Tags)+")")
 		}
 	}
 
@@ -392,7 +404,11 @@ func verdictOfAutomationStatus(r *automationStatusReport, localFiles int) folder
 		}
 		if len(a.Changes) > 0 {
 			delta.Local = append(delta.Local, a.Path)
+		} else if a.TagsPending {
+			delta.Local = append(delta.Local, a.Path+" ("+tagsChange(a.Tags)+")")
 		}
+		delta.Unchecked = append(delta.Unchecked, tagsUnread(a.Path, a.Tags)...)
+		delta.Remote = append(delta.Remote, tagsDrifted(a.Path, a.Tags)...)
 	}
 	// A file with no automation behind it is undeployed work, and it needs no
 	// baseline to say so — the pipeline arm's WillCreate, by the same argument.
@@ -458,8 +474,39 @@ func verdictOfWorkflowStatus(r *statusReport, localFiles int, pull string) folde
 		Remote: r.Remote, Baseline: r.Baseline, NothingYet: reasonNoWorkflowYet,
 		LocalFiles: localFiles, Creates: "the workflow", Local: r.Local, Rebound: r.Rebound,
 		Meta: workflowMetaChanges(r.Remote),
-		Pull: pull,
+		Pull: pull, Unchecked: tagsUnread(wfdir.ManifestName, remoteTags(r.Remote)),
+		Drifted: tagsDrifted(wfdir.ManifestName, remoteTags(r.Remote)),
 	})
+}
+
+// remoteTags is a workflow status's tag answer, nil for no remote half.
+func remoteTags(r *remoteReport) *tagStatus {
+	if r == nil {
+		return nil
+	}
+	return r.Tags
+}
+
+// tagsUnread is a tag list whose read failed: unknown, never clean.
+func tagsUnread(path string, tags *tagStatus) []string {
+	if tags == nil || tags.State != tagStateUnread {
+		return nil
+	}
+	return []string{"the tags " + path + " lists (" + tags.Reason + ")"}
+}
+
+// tagsDrifted is a list naming a tag removed in Ronja since the last push: a
+// change made in Ronja, which a push leaves off and fails on.
+func tagsDrifted(path string, tags *tagStatus) []string {
+	if tags == nil || tags.State != tagStateDrifted {
+		return nil
+	}
+	return []string{path + " (" + driftedTagsChange(tags) + ")"}
+}
+
+// driftedTagsChange is tagsChange for the names removed in Ronja.
+func driftedTagsChange(t *tagStatus) string {
+	return "tags: " + tagNames(t.Drifted) + " removed in Ronja since the last push"
 }
 
 // verdictOfAppStatus is folderVerdict for a data-app folder.
@@ -484,7 +531,8 @@ func verdictOfAppStatus(r *appStatusReport, localFiles int, pull string) folderV
 		Baseline: r.Baseline, NothingYet: reasonNoAppYet,
 		LocalFiles: localFiles, Creates: "the data app", Local: r.Local, Rebound: r.Rebound,
 		Meta: appMetaChanges(r.Remote),
-		Pull: pull,
+		Pull: pull, Unchecked: tagsUnread(wfdir.ManifestName, r.Remote.Tags),
+		Drifted: tagsDrifted(wfdir.ManifestName, r.Remote.Tags),
 	})
 }
 
@@ -577,6 +625,9 @@ func workflowMetaChanges(r *remoteReport) []string {
 	for _, s := range r.Settings {
 		out = append(out, "the "+s)
 	}
+	if r.TagsPending {
+		out = append(out, "the "+tagsChange(r.Tags))
+	}
 	if r.Runtime != nil {
 		if r.Runtime.Refused {
 			out = append(out, fmt.Sprintf("the runtime generation (this folder declares %d and the row is on %d, which a push REFUSES rather than lowers)",
@@ -602,6 +653,9 @@ func appMetaChanges(r *appRemoteReport) []string {
 	for _, s := range r.Settings {
 		out = append(out, "the "+s)
 	}
+	if r.TagsPending {
+		out = append(out, "the "+tagsChange(r.Tags))
+	}
 	return out
 }
 
@@ -623,6 +677,10 @@ type fileDriftInput struct {
 	Meta    []string
 	// Pull is pushDelta.Pull.
 	Pull string
+	// Unchecked and Drifted are pushDelta.Unchecked and Remote beyond the
+	// files.
+	Unchecked []string
+	Drifted   []string
 }
 
 // noLocalBaselineDetail is the unknown verdict of a workflow, data-app or
@@ -678,6 +736,7 @@ func verdictOfFileDrift(in fileDriftInput) folderVerdict {
 	delta.Remote = append(delta.Remote, remote.Drift.Added...)
 	delta.Remote = append(delta.Remote, remote.Drift.Modified...)
 	delta.Remote = append(delta.Remote, remote.Drift.Deleted...)
+	delta.Remote = append(delta.Remote, in.Drifted...)
 	// The baseline is known to exist by here, so Added is meaningful: these are
 	// files this folder holds and the last sync did not.
 	delta.Local = append(localChanges(in.Local), in.Local.Added...)
@@ -690,6 +749,7 @@ func verdictOfFileDrift(in fileDriftInput) folderVerdict {
 	}
 	delta.Meta = in.Meta
 	delta.Pull = in.Pull
+	delta.Unchecked = append(delta.Unchecked, in.Unchecked...)
 	return delta.verdict()
 }
 

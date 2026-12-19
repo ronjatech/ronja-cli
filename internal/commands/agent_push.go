@@ -44,9 +44,18 @@ type agentFileResult struct {
 	Changed []string
 	Error   string
 	Notes   []string
+	Tags    *tagResult
 	// infrastructural is a failure the next file meets too (agentWriteStops).
 	infrastructural bool
 	drift           bool
+}
+
+func (r *agentPushResult) taggedFiles() []fileTags {
+	var out []fileTags
+	for _, file := range r.Files {
+		out = append(out, fileTags{file.Path, file.Tags})
+	}
+	return out
 }
 
 // agentWriteStops is automationWriteIsInfrastructural: a transport error, a
@@ -158,6 +167,15 @@ func runAgentPush(ctx context.Context, f *folder, opts agentPushOptions) (*agent
 			return result, errors.New(interruptedMessage)
 		}
 		file := pushOneAgent(ctx, client, f, p, plan.parsed[p], opts)
+		if file.Outcome != agentOutcomeRefused && file.AgentID != "" {
+			tagged, record := agentTaggedFile(p, plan.parsed[p], file.AgentID), f.tagRecordOf(p, file.AgentID)
+			if opts.Pull {
+				recordHeldTags(ctx, client, tagged, record)
+			} else {
+				file.Tags = reconcileTags(ctx, client, tagged, record)
+				file.Notes = append(file.Notes, tagNotes(file.Tags)...)
+			}
+		}
 		result.Files = append(result.Files, file)
 		// Saved after every file, a pull's included: that is how a pull
 		// records its anchors.
@@ -193,6 +211,10 @@ func runAgentPush(ctx context.Context, f *folder, opts agentPushOptions) (*agent
 			}
 		}
 		return result, fmt.Errorf("%s%s", result.Error, listFailedFiles(list))
+	}
+	if err := tagsNotAppliedIn(result.taggedFiles()); err != nil {
+		result.Error = err.Error()
+		return result, err
 	}
 	return result, nil
 }
@@ -441,7 +463,10 @@ func (o *applyFolderOut) agentFiles(push *agentPushResult) {
 	for _, file := range push.Files {
 		switch file.Outcome {
 		case agentOutcomeCreated, agentOutcomeUpdated, agentOutcomeUnchanged:
-			o.set(file.Path, unitOutcomeApplied, "")
+			// A file whose tags failed takes the folder's tags_not_applied.
+			if !file.Tags.failed() {
+				o.set(file.Path, unitOutcomeApplied, "")
+			}
 		case agentOutcomeRefused:
 			o.set(file.Path, unitOutcomeRefused, file.Error)
 		default:
@@ -505,6 +530,16 @@ func agentStatusVerdict(ctx context.Context, d discoveredFolder, resolved *confi
 		if changed, _ := agentDelta(plan.parsed[p], wire, row); len(changed) > 0 {
 			lines = append(lines, fmt.Sprintf("%s differs from the live Agent in %s", p, strings.Join(changed, ", ")))
 		}
+		tags, pending := tagStatusOf(ctx, client, agentTaggedFile(p, plan.parsed[p], id), f.tagRecordOf(p, id), true)
+		switch {
+		case tags != nil && tags.State == tagStateUnread:
+			return unknownVerdict("the tags %s lists could not be read: %s", p, tags.Reason)
+		case tags != nil && tags.State == tagStateDrifted:
+			lines = append(lines, fmt.Sprintf("%s: %s", p, tagsDriftedReason(tags.Drifted, "Agent")))
+		}
+		if pending {
+			lines = append(lines, fmt.Sprintf("a deploy would change the %s of %s", tagsChange(tags), p))
+		}
 	}
 	if len(lines) == 0 {
 		return cleanVerdict()
@@ -558,4 +593,9 @@ func gateAgentFiles(ctx context.Context, client *api.Client, f *folder, parsed m
 		return err
 	}
 	return gateRunEdges(ctx, client, f, runs)
+}
+
+// agentTaggedFile is an Agent file's `tags` list on row id.
+func agentTaggedFile(path string, file *agentFile, id string) taggedFile {
+	return taggedFile{Path: path, Tags: file.Tags, Kind: api.TagTargetAgent, Noun: "Agent", ID: id}
 }
