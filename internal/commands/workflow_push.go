@@ -446,7 +446,7 @@ func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult,
 	// The committed anchor, read at most once: both drift guards below ask it
 	// about the same live row.
 	readHead := sync.OnceValue(func() headAgreement {
-		return readHeadAgreement(ctx, workflowHeadReader(client), f, existing.Workflow.ID, existing.AnchoredDraft())
+		return readHeadAgreement(ctx, workflowHeadReader(client), f, existing.Workflow.ID, existing.AnchoredDraft(), existing.Row() == nil)
 	})
 
 	// 2e. `sync apply` only: does the LIVE row already hold this folder? Then
@@ -558,6 +558,7 @@ func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult,
 	baselineClean := false
 	preconditions := filePreconditions{}
 	head := headAgreement{}
+	verdict := driftVerdict{}
 	// writeTitle is the title leg's answer; a push that CREATED the row sent the
 	// title in the create and has nothing to decide.
 	writeTitle := true
@@ -565,7 +566,7 @@ func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult,
 		// A push that CREATED the row anchors it in resolvePushTarget, in the
 		// same write that records the binding.
 		head = readHead()
-		verdict, err := checkDrift(f, target, remoteFiles, hashFiles(f.baselineCodec(), files), local, opts.Force, head,
+		verdict, err = checkDrift(f, target, remoteFiles, hashFiles(f.baselineCodec(), files), local, opts.Force, head,
 			driftAsk{draft: result.DraftPreexisted, apply: opts.Apply})
 		if err != nil {
 			return refuseUnwritten(beyondDraftOpen(f, existing.Workflow, err))
@@ -610,7 +611,8 @@ func runPushOnce(ctx context.Context, f *folder, opts pushOptions) (*pushResult,
 	// It starts as what is ALREADY acknowledged rather than as the whole remote
 	// (see acknowledgedRemote): a --force push that stops must not hand the
 	// retry a baseline containing the very content it was forcing past.
-	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created)
+	noteNotTakenIn(verdict.NotTakenIn)
+	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created || verdict.StoodIn)
 	// The declared calendar is the one metadata field a 2xx does not confirm, so
 	// there is a window in which the row's zone is UNKNOWN to us: the patch was
 	// accepted, the read-back that would tell us what landed failed. `target`
@@ -938,7 +940,7 @@ func nothingLiveHolds(ctx context.Context, f *folder, live liveDraftKindRow,
 	if f.Manifest.Title != "" {
 		recordAppliedTitle(f, live.Title)
 	}
-	agreement := readHeadAgreement(ctx, head, f, live.ID, true)
+	agreement := readHeadAgreement(ctx, head, f, live.ID, true, false)
 	return true, liveFiles, anchorAfterPush(f, agreement, false)
 }
 
@@ -1137,10 +1139,13 @@ func refuseDroppedBindings(r *pushResult) error {
 // so "just created" does not mean "empty" — and that seed is nobody else's
 // content. A first push whose entrypoint PUT fails has to record it, or the
 // retry reads the server's own starter as drift and demands --force for a
-// workflow the CLI made seconds earlier.
-func acknowledgedRemote(baseline *wfdir.InstanceState, remote, local map[string]string, created bool) map[string]string {
+// workflow the CLI made seconds earlier. A push the live listing stood in for
+// (driftVerdict.StoodIn) is the other: what it did not write yet is no more
+// anybody else's than the seed, and the retry, on the draft this push opened,
+// is held to the record this writes.
+func acknowledgedRemote(baseline *wfdir.InstanceState, remote, local map[string]string, whole bool) map[string]string {
 	out := make(map[string]string, len(remote))
-	if created {
+	if whole {
 		for path, content := range remote {
 			out[path] = content
 		}
@@ -1526,6 +1531,13 @@ type driftVerdict struct {
 	// also strictly stronger than what a fresh checkout had before, which was
 	// --force and therefore no preconditions at all.
 	Preconditions map[string]string
+	// StoodIn reports that the live listing stood in for a private record
+	// behind it (headAgreement.LiveIsRecorded): nothing live holds is anyone
+	// else's change, so a push that stops part-way records all of it.
+	StoodIn bool
+	// NotTakenIn is, under StoodIn, the files the push puts this folder's
+	// older copy back over (folder.notTakenIn).
+	NotTakenIn []string
 }
 
 // checkDrift refuses a push that would overwrite server-side changes made since
@@ -1543,11 +1555,11 @@ type driftVerdict struct {
 // close the window between this comparison and the byte that overwrites
 // something, which nothing local can see.
 // head is the committed anchor, and it is consulted in two places: the branch
-// where there is no local baseline at all, and whether a change list this
-// folder proposed may excuse drift (live_equals_desired.go). Everywhere else
-// the baseline is a finer-grained answer to a question the anchor cannot
-// address — the anchor is about the LIVE row, and a baseline is about the
-// draft this push writes to.
+// where there is no local baseline at all, and a baseline behind the live
+// version the stack recorded (headAgreement.LiveIsRecorded).
+// Everywhere else the baseline is a finer-grained answer to a question the
+// anchor cannot address — the anchor is about the LIVE row, and a baseline is
+// about the draft this push writes to.
 //
 // atBaseline is the remote hashed through the codec the baseline was taken
 // under (baselineCodec), the only rendering the baseline can be compared with;
@@ -1559,27 +1571,18 @@ func checkDrift(f *folder, target *api.Workflow, remote, atBaseline, local map[s
 		remoteHashes[path] = contentHash(content)
 	}
 	drift := wfdir.DiffHashes(atBaseline, baseline.Hashes())
-	// A file that moved since the baseline TO WHAT THIS FOLDER HOLDS, or to
-	// what one of its change lists proposed, is not drift: there is nothing of
-	// anybody else's to overwrite. See live_equals_desired.go.
+	// A file that moved since the baseline TO WHAT THIS FOLDER HOLDS is not
+	// drift: there is nothing of anybody else's to overwrite. See
+	// live_equals_desired.go.
 	//
 	// Only against a BASELINE: with none, every remote file reads as added, and
 	// excusing them here would walk a fresh checkout past the head anchor on its
 	// files alone. That case has its own leg below, which asks the metadata too.
-	excused, proposed := 0, false
-	patch := metadataPatch(f.Manifest, f.Codec, target)
+	excused := 0
 	if baseline != nil {
 		drift, excused = excuseAgreedFiles(drift, remote, local)
 	}
-	meta := metadataDriftOf(baseline, target, patch)
-	if baseline != nil && (drift.Dirty() || len(meta) > 0) {
-		drift, proposed = f.excuseOwnProposal(head, drift, remote, func(m *wfdir.Manifest) bool {
-			return len(metadataDriftOf(baseline, target, withoutProposedFields(patch, f.Codec, target, m))) == 0
-		})
-		if proposed {
-			meta = nil
-		}
-	}
+	meta := metadataDriftOf(baseline, target, metadataPatch(f.Manifest, f.Codec, target))
 	if !drift.Dirty() && len(meta) == 0 {
 		// Bypassed still tracks --force here, even though nothing needed
 		// bypassing: it is what suppresses the per-file preconditions, and
@@ -1592,13 +1595,18 @@ func checkDrift(f *folder, target *api.Workflow, remote, atBaseline, local map[s
 		//
 		// An EXCUSED file makes the baseline unclean — it no longer describes the
 		// server — so the push records a fresh one rather than leaving it.
-		return driftVerdict{BaselineClean: baseline != nil && excused == 0 && !proposed, Bypassed: force,
-			Preconditions: armedAfterProposals(baseline, remoteHashes, proposed)}, nil
+		return driftVerdict{BaselineClean: baseline != nil && excused == 0, Bypassed: force,
+			Preconditions: baseline.Hashes()}, nil
 	}
 	if force {
 		fmt.Fprintf(os.Stderr, "  Note: --force — overwriting %s that changed on the server since your last sync.\n",
 			describeDrifted(drift, meta))
 		return driftVerdict{Bypassed: true}, nil
+	}
+	if baseline != nil && head.LiveIsRecorded() {
+		// The live row stands in for a record that is behind it: the writes
+		// assert the listing, and the push records a fresh baseline.
+		return driftVerdict{Preconditions: remoteHashes, StoodIn: true, NotTakenIn: f.notTakenIn(drift, local)}, nil
 	}
 	if baseline == nil && filesAgree(remote, local) && metadataPatch(f.Manifest, f.Codec, target).Empty() {
 		// LIVE EQUALS DESIRED, with no baseline at all: the row already holds

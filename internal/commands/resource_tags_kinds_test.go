@@ -142,7 +142,10 @@ var tagKinds = []tagKind{
 			},
 			status: statusOf(root, "app", "status"),
 			drift: func(t *testing.T, raw string) {
+				// A publish in Ronja: a change to a live app's files is a new version.
+				f.snapshotHead("app-1")
 				f.putFile("app-1", "App.tsx", "theirs\n")
+				f.versions["app-1"] = append([]api.DataApp{{ID: "dav-web", CreatedBy: fakePrincipal, CommittedAt: webPublishedAt()}}, f.versions["app-1"]...)
 				writeLocal(t, root, "App.tsx", "mine\n")
 				manifestTags(wfdir.DataAppKind, root)(t, raw)
 			}}

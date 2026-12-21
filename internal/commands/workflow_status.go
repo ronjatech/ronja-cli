@@ -115,9 +115,14 @@ func workflowStatusReportAt(ctx context.Context, root string, resolved *config.R
 	if err != nil {
 		return nil, err
 	}
+	report.Remote, report.WorkflowURL = remoteStatus(ctx, resolved, f)
 	baseline := f.State.For(f.Baseline())
-	report.Local = wfdir.DiffHashes(enumeration.Files, baseline.Hashes())
-	report.Rebound = f.reboundSinceBaseline()
+	record := baseline.Hashes()
+	if live := report.Remote.standsIn; live != nil {
+		record = live
+	}
+	report.Local = wfdir.DiffHashes(enumeration.Files, record)
+	report.Rebound = f.reboundSinceBaseline(report.Remote.standsIn)
 	report.Skipped = enumeration.Skipped
 	if baseline != nil {
 		report.Baseline = &baselineReport{
@@ -126,8 +131,6 @@ func workflowStatusReportAt(ctx context.Context, root string, resolved *config.R
 			UpdatedAt:       baseline.BaselineUpdatedAt,
 		}
 	}
-
-	report.Remote, report.WorkflowURL = remoteStatus(ctx, resolved, f)
 	report.Rebound = append(report.Rebound, report.Remote.rebound...)
 	return report, nil
 }
@@ -278,6 +281,10 @@ type remoteReport struct {
 	// read as a change made in Ronja (folder.unrecordedRebind); the report
 	// lists it with the local changes.
 	rebound []reboundAlias
+	// standsIn is the live listing, in the folder's aliases, when it stands in
+	// for this checkout's private record (headAgreement.LiveIsRecorded): the
+	// local changes are then measured against it, as a push would write them.
+	standsIn map[string]string
 	// Runtime is set only when the folder and the row disagree about the
 	// workflow's runtime generation — i.e. only when a push would upgrade it, or
 	// would be REFUSED for declaring the lower one. Absent otherwise, including
@@ -443,7 +450,17 @@ func remoteStatus(ctx context.Context, resolved *config.Resolved, f *folder) (*r
 	out.ComparedAgainst = &comparedReport{ID: target.ID, Lifecycle: target.Lifecycle}
 	out.SQLSemanticsNotice = sqlSemanticsNotice(sqlSemanticsSubject(target.Title, target.ID), target.SQLSemantics)
 	baseline := f.State.For(f.Baseline())
-	drift := wfdir.DiffHashes(hashFiles(f.baselineCodec(), files), baseline.Hashes())
+	record := baseline.Hashes()
+	if target == wf && wf.Lifecycle == api.LifecycleLive && !out.TargetUnknown {
+		recorded, err := f.liveIsRecorded(ctx, workflowHeadReader(client), wf.ID)
+		if err != nil {
+			noteRecordUnread(out.note, wf.ID, err)
+		}
+		if recorded {
+			record, out.standsIn = hashFiles(f.baselineCodec(), files), hashFiles(f.Codec, files)
+		}
+	}
+	drift := wfdir.DiffHashes(hashFiles(f.baselineCodec(), files), record)
 	out.Drift = &drift
 	out.rebound = f.unrecordedRebind(out.Drift, contentByPath(f.Codec, files))
 	// Reported only for a folder that manages parameters: for one that does not,

@@ -11,7 +11,8 @@ import (
 
 // ProposedFileName is .ronja/proposed.json: what this folder's last change
 // lists proposed. A list deploys a copy of the folder, so the folder's own
-// anchors never learn what it put live; the drift guards read this instead.
+// anchors never learn what it put live; a data app's check for a version
+// someone else published reads this instead.
 const ProposedFileName = "proposed.json"
 
 // MaxProposals bounds the history per instance: an older list can still be
@@ -23,33 +24,15 @@ type Proposed struct {
 	Proposals []Proposal `json:"proposals"`
 }
 
-// Proposal is one change list's copy of this folder, as the drift guards
-// compare it: each file's sha256, and the manifest it carried. Keyed like the
-// baseline it stands beside, by (instance, organization).
+// Proposal is one change list's copy of this folder: each file's sha256, and
+// the manifest it carried. Keyed like the baseline it stands beside, by
+// (instance, organization).
 type Proposal struct {
 	URL      string            `json:"url"`
 	TenantID string            `json:"tenantID,omitempty"`
 	ListID   string            `json:"listID"`
 	Files    map[string]string `json:"files"`
 	Manifest json.RawMessage   `json:"manifest,omitempty"`
-	// Over is BaselineDigest of the baseline the folder proposed over. The
-	// proposal counts only while the folder's baseline is still that one, so
-	// any sync that records a new baseline retires it.
-	Over string `json:"over,omitempty"`
-}
-
-// BaselineDigest is the sha256 of one instance's baseline, every field the
-// drift guards compare included. Empty for no baseline, which no proposal is
-// ever over.
-func BaselineDigest(s *InstanceState) string {
-	if s == nil {
-		return ""
-	}
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return ""
-	}
-	return HashString(string(raw))
 }
 
 // ParsedManifest is the manifest the list carried, nil when it recorded none
@@ -66,7 +49,7 @@ func (p Proposal) ParsedManifest() *Manifest {
 func (p Proposal) Key() InstanceKey { return InstanceKey{URL: p.URL, TenantID: p.TenantID} }
 
 // LoadProposals reads the history this folder recorded for one instance. A
-// missing or unreadable file is no history: it only ever excuses drift.
+// missing or unreadable file is no history: it only ever excuses a version.
 func LoadProposals(root string, key InstanceKey) []Proposal {
 	raw, err := os.ReadFile(filepath.Join(root, StateDirName, ProposedFileName))
 	if err != nil {

@@ -283,9 +283,6 @@ type syncApplyFolderReport struct {
 	// adopted reports that Ronja keeps this folder's state on the stack the
 	// run selected (folder.adoptedHere), which `ronja propose` requires.
 	adopted bool
-	// over is the folder's baseline digest as this run's guard read it, which
-	// `ronja propose` records as Proposal.Over.
-	over string
 	// tables are the folder's tables a deploy publishes, in order, as a dry
 	// run plans them (runTables.planRebuildOnly).
 	tables []tableStep
@@ -983,7 +980,6 @@ func planOneFolder(ctx context.Context, folder discoveredFolder,
 	line.Feature = f.Binding.FeatureID
 	line.FolderID = f.Manifest.ID
 	line.adopted = f.adoptedHere()
-	line.over = f.baselineDigest()
 	if found := f.checkSpaces(ctx, true); found.refusal != nil {
 		if r, ok := asManagedRefusal(found.refusal); ok {
 			return refuse(r.Reason, "%s", r.Detail)

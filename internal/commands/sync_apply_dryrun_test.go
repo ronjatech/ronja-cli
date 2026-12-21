@@ -351,11 +351,12 @@ func TestApplySaysAnAdoptedLockIsACache(t *testing.T) {
 }
 
 // A baseline an older CLI wrote records no aliases, so a binding re-pointed in
-// ronja.json since reads as the live row having changed: apply refuses it,
-// and the dry run said it would push and publish. The dry run now takes the
-// apply's decision, and both say what the refusal is — the binding, as the
-// live row still holds its old id — and how to get past it.
-func TestARebindOnABaselineWithoutAliasesSaysHowToGetPastIt(t *testing.T) {
+// ronja.json since reads, against that baseline, as the live row having
+// changed. While live is still the version the stack recorded, the live files
+// stand in for that baseline (headAgreement.LiveIsRecorded): the rebind is
+// this folder's own change, status says so, and the dry run and the apply both
+// deploy it.
+func TestARebindOnABaselineWithoutAliasesDeploysWhileLiveIsRecorded(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, command string
 		kind                wfdir.Kind
@@ -392,56 +393,98 @@ func TestARebindOnABaselineWithoutAliasesSaysHowToGetPastIt(t *testing.T) {
 			forgetBaselineAliases(t, fx.root)
 			bind("table-orders-2")
 
-			// Status says the same: a re-pointed binding the push refuses, and
-			// the way past it — never a change made in Ronja for `pull` to take,
-			// which would write the old id into the folder and lose the rebind.
 			out, err := runCLI(t, fx.root, tc.command, "status", "--stack", "prod", "--json")
 			if err != nil {
 				t.Fatalf("status: %v\n%s", err, out)
 			}
 			report := decodeJSON(t, out)
-			rebound, _ := report["rebound"].([]any)
-			if len(rebound) != 1 || !strings.Contains(fmt.Sprint(rebound[0].(map[string]any)["refused"]), "put the binding back") {
-				t.Errorf("status does not name the rebind the push refuses: %v", rebound)
+			if rebound, _ := report["rebound"].([]any); len(rebound) != 0 {
+				t.Errorf("status names a rebind the push refuses: %v", rebound)
 			}
 			if drift := fmt.Sprint(report["remote"].(map[string]any)["drift"]); strings.Contains(drift, tc.file) {
 				t.Errorf("status reports %s as changed on the server: %s", tc.file, drift)
 			}
 			if sc, v, detail := statusFolderVerdict(t, fx); sc != syncExitDrifted || v != verdictDrifted ||
-				strings.Contains(detail, "on the server") || strings.Contains(detail, "takes it into this folder") ||
-				!strings.Contains(detail, "put the binding back in ronja.json, run `ronja "+tc.command+" pull`") {
+				strings.Contains(detail, "on the server") || !strings.Contains(detail, "never been deployed ("+tc.file+")") {
 				t.Errorf("sync status: exit %d %s — %s", sc, v, detail)
 			}
 
 			code, preview, _ := dryRunLine(t, fx)
-			code2, line, writes, out := applyOnce(t, fx)
-			if code2 != syncExitDrifted || line.Verdict != verdictRefused || len(writes) != 0 {
-				t.Fatalf("apply: exit %d %+v %v\n%s", code2, line, writes, out)
+			code2, line, _, out := applyOnce(t, fx)
+			if code2 != syncExitClean || line.Verdict != verdictApplied {
+				t.Fatalf("apply: exit %d %+v\n%s", code2, line, out)
 			}
-			if code != code2 || preview.Verdict != line.Verdict || preview.Detail != line.Detail {
+			if code != code2 || preview.Verdict != line.Verdict {
 				t.Errorf("the dry run (exit %d) says %s %q\nthe apply says %s %q", code, preview.Verdict, preview.Detail, line.Verdict, line.Detail)
-			}
-			for _, want := range []string{
-				"binding `orders` as table-orders (ronja.json now says table-orders-2)",
-				"put the binding back",
-				"`ronja " + tc.command + " pull`",
-			} {
-				if !strings.Contains(line.Detail, want) {
-					t.Errorf("the refusal does not say %q:\n%s", want, line.Detail)
-				}
-			}
-
-			// And the way it names works.
-			bind("table-orders")
-			if out, err := runCLI(t, fx.root, tc.command, "pull", "--stack", "prod", "--force", "--json"); err != nil {
-				t.Fatalf("pull: %v\n%s", err, out)
-			}
-			bind("table-orders-2")
-			if code, line, _, out := applyOnce(t, fx); code != syncExitClean || line.Verdict != verdictApplied {
-				t.Fatalf("apply after the way past it: exit %d %+v\n%s", code, line, out)
 			}
 			if got := fx.draftKind.liveMain(); got != "q = \"{{ ref('table-orders-2') }}\"\n" {
 				t.Fatalf("live holds %q", got)
+			}
+		})
+	}
+}
+
+// The same rebind where the rule does not hold: a classic stack folder whose
+// lock records no version. The baseline decides, so the apply refuses the
+// rebind, and status names it with the way past.
+func TestARebindOnABaselineWithoutAliasesIsRefusedWithNoRecordedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, command string
+		kind                wfdir.Kind
+		setup               func(t *testing.T) idempotenceFixture
+	}{
+		{"workflow", "main.py", "wf", wfdir.WorkflowKind, workflowIdempotenceFixture},
+		{"data app", "App.tsx", "app", wfdir.DataAppKind, appIdempotenceFixture},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := tc.setup(t)
+			m, err := wfdir.LoadManifest(fx.root, tc.kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Dependencies = tableDep()
+			bind := func(id string) {
+				t.Helper()
+				stack := m.Stacks["prod"]
+				stack.Bind = map[string]string{"orders": id}
+				m.Stacks["prod"] = stack
+				if err := wfdir.SaveManifest(fx.root, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bind("table-orders")
+			writeLocal(t, fx.root, tc.file, "q = \"{{ ref('orders') }}\"\n")
+			if code, line, _, out := applyOnce(t, fx); code != syncExitClean {
+				t.Fatalf("first apply: exit %d %+v\n%s", code, line, out)
+			}
+			forgetBaselineAliases(t, fx.root)
+			lock, err := wfdir.LoadLock(fx.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock.SetHeadVersion("prod", "")
+			if err := wfdir.SaveLock(fx.root, lock); err != nil {
+				t.Fatal(err)
+			}
+			bind("table-orders-2")
+
+			out, err := runCLI(t, fx.root, tc.command, "status", "--stack", "prod", "--json")
+			if err != nil {
+				t.Fatalf("status: %v\n%s", err, out)
+			}
+			rebound, _ := decodeJSON(t, out)["rebound"].([]any)
+			if len(rebound) != 1 || !strings.Contains(fmt.Sprint(rebound[0].(map[string]any)["refused"]), "put the binding back") {
+				t.Errorf("status does not name the rebind the push refuses: %v", rebound)
+			}
+
+			code, line, writes, out := applyOnce(t, fx)
+			if code != syncExitDrifted || line.Verdict != verdictRefused || len(writes) != 0 {
+				t.Fatalf("apply: exit %d %+v %v\n%s", code, line, writes, out)
+			}
+			for _, want := range []string{"binding `orders` as table-orders (ronja.json now says table-orders-2)", "put the binding back"} {
+				if !strings.Contains(line.Detail, want) {
+					t.Errorf("the refusal does not say %q:\n%s", want, line.Detail)
+				}
 			}
 		})
 	}

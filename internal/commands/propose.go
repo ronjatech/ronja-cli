@@ -170,9 +170,10 @@ It refuses, and uploads nothing, when:
     One exception: your own open draft of its row goes through, and the
     person sees it when they approve. A colleague's module draft refuses.
   - an app or workflow changed in Ronja since its folder last applied it (in
-    the web app, by the chat's tools, from another clone): a change list never
-    overwrites that. ` + "`ronja app pull`" + ` (or ` + "`ronja wf pull`" + `) takes it into the
-    folder; then propose again.
+    the web app, or by the chat's tools; a deploy of the same folder from
+    another clone is not such a change): a change list never overwrites
+    that. ` + "`ronja app pull`" + ` (or ` + "`ronja wf pull`" + `) takes it into the folder;
+    then propose again.
   - a database has more than 40 migrations pending: one push applies at most
     40, so propose up to the one it names first, then the rest.
   - with --stack, a database outside the Space that stack is for
@@ -448,14 +449,12 @@ func runPropose(ctx context.Context, dir, database string, resolved *config.Reso
 	return report, nil
 }
 
-// recordProposals records what the copy held of each draft-kind folder it
-// changes: the deploy runs on the copy, so the folder's baseline never learns
-// it (live_equals_desired.go). A failure is a note: the list is already
-// proposed.
+// recordProposals records what the copy held of each data-app folder it
+// changes, for publishedByOther: the deploy runs on the copy, so the folder's
+// baseline never learns it. A failure is a note: the list is already proposed.
 func recordProposals(found []discoveredFolder, plan proposePlan, copied map[string]map[string]string, key wfdir.InstanceKey, listID string) []string {
-	writes, over := map[string]bool{}, map[string]string{}
+	writes := map[string]bool{}
 	for _, f := range plan.Folders {
-		over[f.Root] = f.over
 		for _, u := range f.Units {
 			if applyAction(u.Action) != applyActionUnchanged {
 				writes[f.Root] = true
@@ -468,8 +467,8 @@ func recordProposals(found []discoveredFolder, plan proposePlan, copied map[stri
 			continue
 		}
 		switch folder.Kind.Name {
-		case wfdir.KindWorkflow, wfdir.KindDataApp, wfdir.KindModule:
-		case wfdir.KindPipeline, wfdir.KindAutomation, wfdir.KindAgent:
+		case wfdir.KindDataApp:
+		case wfdir.KindWorkflow, wfdir.KindModule, wfdir.KindPipeline, wfdir.KindAutomation, wfdir.KindAgent:
 			continue
 		default:
 			notes = append(notes, fmt.Sprintf("%s: propose has no arm for folder kind %q, so this folder recorded nothing of what it proposed", folder.Rel, folder.Kind.Name))
@@ -479,11 +478,10 @@ func recordProposals(found []discoveredFolder, plan proposePlan, copied map[stri
 		if err == nil {
 			err = wfdir.RecordProposal(folder.Root, wfdir.Proposal{
 				URL: key.URL, TenantID: key.TenantID, ListID: listID, Files: copied[folder.Root], Manifest: manifest,
-				Over: over[folder.Root],
 			})
 		}
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("%s: this folder could not record what it proposed (%v), so once the list is approved its next push reads the deploy as a change made in Ronja", folder.Rel, err))
+			notes = append(notes, fmt.Sprintf("%s: this folder could not record what it proposed (%v), so once the list is approved, a data app's next push may name the list's deploy as a version someone else published", folder.Rel, err))
 		}
 	}
 	return notes

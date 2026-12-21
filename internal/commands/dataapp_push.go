@@ -420,7 +420,7 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	}
 	others := &publishGuard{history: history, takeOver: opts.TakeOver}
 	readHead := sync.OnceValue(func() headAgreement {
-		return readHeadAgreement(ctx, history.head, f, existing.App.ID, existing.AnchoredDraft())
+		return readHeadAgreement(ctx, history.head, f, existing.App.ID, existing.AnchoredDraft(), existing.Row() == nil)
 	})
 
 	// 2c. `sync apply` only: does the LIVE app already hold this folder? Then
@@ -562,6 +562,7 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	baselineClean := false
 	preconditions := filePreconditions{}
 	head := headAgreement{}
+	verdict := driftVerdict{}
 	if !result.Created {
 		// A push that CREATED the app anchors it in resolveAppPushTarget, in
 		// the same write that records the binding.
@@ -580,7 +581,7 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 		// Whether the app's metadata already agrees, for the live-equals-desired
 		// leg of the guard: the allowlists, and the title (whose own drift leg is
 		// appTitleLeg). Files alone agreeing is not "nothing to overwrite".
-		verdict, err := checkAppDrift(f, target, remoteFiles, hashAppFiles(f.baselineCodec(), files), local, opts.Force, head,
+		verdict, err = checkAppDrift(f, target, remoteFiles, hashAppFiles(f.baselineCodec(), files), local, opts.Force, head,
 			driftAsk{draft: result.DraftPreexisted, apply: opts.Apply})
 		if err != nil {
 			err = beyondDraftOpen(f, existing.App, err)
@@ -625,7 +626,8 @@ func runAppPushOnce(ctx context.Context, f *folder, opts appPushOptions) (*appPu
 	// what is ALREADY acknowledged rather than as the whole remote, so a --force
 	// push that stops does not hand the retry a baseline containing the very
 	// content it was forcing past.
-	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created)
+	noteNotTakenIn(verdict.NotTakenIn)
+	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created || verdict.StoodIn)
 	stop := func(err error) (*appPushResult, error) {
 		// A stop before anything landed — the server refused the push's first
 		// write — is still a refusal before the first write, and the push
@@ -1125,9 +1127,10 @@ func appTitleHeadVouches(live *api.DataApp, targetID string, head headAgreement)
 //
 // head is the committed anchor and is consulted in two places: the branch
 // where there is no local baseline at all — the fresh-checkout path that made
-// --force the documented CI answer — and whether a change list this folder
-// proposed may excuse drift. See checkDrift, which draws the same line for a
-// workflow, and headAgreement for what the pointer can and cannot vouch for.
+// --force the documented CI answer — and a baseline behind the live version
+// the stack recorded (headAgreement.LiveIsRecorded). See checkDrift, which
+// draws the same line for a workflow, and headAgreement for what the pointer
+// can and cannot vouch for.
 //
 // It answers with checkDrift's own driftVerdict rather than a shape of its own.
 // The two guards ask the same question of the same kind of folder and hand
@@ -1147,39 +1150,34 @@ func checkAppDrift(f *folder, row *api.DataApp, remote, atBaseline, local map[st
 		remoteHashes[path] = wfdir.HashString(content)
 	}
 	drift := wfdir.DiffHashes(atBaseline, baseline.Hashes())
-	// Live equals desired, and what this folder proposed, is never drift — see
-	// live_equals_desired.go.
+	// Live equals desired is never drift — see live_equals_desired.go.
 	//
 	// Only against a BASELINE: with none, every remote file reads as added, and
 	// excusing them here would walk a fresh checkout past the head anchor on its
 	// files alone. That case has its own leg below, which asks the metadata too.
-	excused, proposed := 0, false
-	patch := appSettingsPatch(f.Manifest, row)
-	meta := appSettingsDriftOf(baseline, row, patch)
+	//
+	// The settings are the metadata leg here: the title has appTitleLeg, the
+	// allowlists the access diff.
+	excused := 0
+	meta := appSettingsDriftOf(baseline, row, appSettingsPatch(f.Manifest, row))
 	if baseline != nil {
 		drift, excused = excuseAgreedFiles(drift, remote, local)
-		if drift.Dirty() || len(meta) > 0 {
-			// The settings are the metadata leg here: the title has
-			// appTitleLeg, the allowlists the access diff.
-			drift, proposed = f.excuseOwnProposal(head, drift, remote, func(m *wfdir.Manifest) bool {
-				return len(appSettingsDriftOf(baseline, row, withoutProposedAppSettings(patch, row, m))) == 0
-			})
-			if proposed {
-				meta = nil
-			}
-		}
 	}
 	if !drift.Dirty() && len(meta) == 0 {
 		// Bypassed still tracks --force here, even though nothing needed
 		// bypassing — see checkDrift's copy of this branch for why a clean
 		// baseline does not make the flag conditional.
-		return driftVerdict{BaselineClean: baseline != nil && excused == 0 && !proposed, Bypassed: force,
-			Preconditions: armedAfterProposals(baseline, remoteHashes, proposed)}, nil
+		return driftVerdict{BaselineClean: baseline != nil && excused == 0, Bypassed: force,
+			Preconditions: baseline.Hashes()}, nil
 	}
 	if force {
 		fmt.Fprintf(os.Stderr, "  Note: --force — overwriting %s that changed on the server since your last sync.\n",
 			describeDrifted(drift, meta))
 		return driftVerdict{Bypassed: true}, nil
+	}
+	if baseline != nil && head.LiveIsRecorded() {
+		// See checkDrift's copy.
+		return driftVerdict{Preconditions: remoteHashes, StoodIn: true, NotTakenIn: f.notTakenIn(drift, local)}, nil
 	}
 	targetID := row.ID
 	if baseline == nil && appMetaAgrees(f, row) && filesAgree(remote, local) {

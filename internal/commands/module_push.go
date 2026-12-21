@@ -329,10 +329,11 @@ func runModulePushOnce(ctx context.Context, f *folder, opts modulePushOptions) (
 	baselineClean := false
 	preconditions := filePreconditions{}
 	head := headAgreement{}
+	verdict := driftVerdict{}
 	if !result.Created {
 		head = readHeadAgreement(ctx, moduleHeadReader(client), f, existing.Module.IdentityID(),
-			existing.AnchoredDraft())
-		verdict, err := checkModuleDrift(f, identity, remoteFiles, local, opts.Force, head,
+			existing.AnchoredDraft(), existing.Row() == nil)
+		verdict, err = checkModuleDrift(f, identity, remoteFiles, local, opts.Force, head,
 			driftAsk{draft: result.DraftPreexisted, apply: opts.Apply})
 		if err != nil {
 			return refuseUnwritten(beyondDraftOpen(f, identity, err))
@@ -373,7 +374,8 @@ func runModulePushOnce(ctx context.Context, f *folder, opts modulePushOptions) (
 	// a --force push that stops must not hand the retry a baseline containing
 	// the very content it was forcing past. Shared with the workflow loop
 	// verbatim (acknowledgedRemote), because the rule is the same rule.
-	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created)
+	noteNotTakenIn(verdict.NotTakenIn)
+	landed := acknowledgedRemote(f.State.For(f.Baseline()), remoteFiles, local, result.Created || verdict.StoodIn)
 	// metadataLanded: a metadata patch was accepted, so the draft no longer
 	// holds only a copy of live even when no file was written.
 	metadataLanded := false
@@ -838,37 +840,32 @@ func checkModuleDrift(f *folder, identity *api.Module, remote, local map[string]
 		remoteHashes[path] = wfdir.HashString(content)
 	}
 	drift := wfdir.DiffHashes(remoteHashes, baseline.Hashes())
-	// Live equals desired, and what this folder proposed, is never drift — see
-	// live_equals_desired.go.
+	// Live equals desired is never drift — see live_equals_desired.go.
 	//
 	// Only against a BASELINE: with none, every remote file reads as added, and
 	// excusing them here would walk a fresh checkout past the head anchor on its
 	// files alone. That case has its own leg below, which asks the metadata too.
-	excused, proposed := 0, false
+	excused := 0
 	if baseline != nil {
 		drift, excused = excuseAgreedFiles(drift, remote, local)
 	}
-	meta := moduleMetadataDriftOf(baseline, identity, f.Manifest, nil)
-	if baseline != nil && (drift.Dirty() || len(meta) > 0) {
-		drift, proposed = f.excuseOwnProposal(head, drift, remote, func(m *wfdir.Manifest) bool {
-			return len(moduleMetadataDriftOf(baseline, identity, f.Manifest, m)) == 0
-		})
-		if proposed {
-			meta = nil
-		}
-	}
+	meta := moduleMetadataDriftOf(baseline, identity, f.Manifest)
 	if !drift.Dirty() && len(meta) == 0 {
 		// Bypassed still tracks --force here, even though nothing needed
 		// bypassing: it is what suppresses the per-file preconditions, and
 		// --force means "overwrite the remote with what I have" whether or not
 		// the baseline happened to be clean when this check ran.
-		return driftVerdict{BaselineClean: baseline != nil && excused == 0 && !proposed, Bypassed: force,
-			Preconditions: armedAfterProposals(baseline, remoteHashes, proposed)}, nil
+		return driftVerdict{BaselineClean: baseline != nil && excused == 0, Bypassed: force,
+			Preconditions: baseline.Hashes()}, nil
 	}
 	if force {
 		fmt.Fprintf(os.Stderr, "  Note: --force — overwriting %s that changed on the server since your last sync.\n",
 			describeDrifted(drift, meta))
 		return driftVerdict{Bypassed: true}, nil
+	}
+	if baseline != nil && head.LiveIsRecorded() {
+		// See checkDrift's copy.
+		return driftVerdict{Preconditions: remoteHashes, StoodIn: true, NotTakenIn: f.notTakenIn(drift, local)}, nil
 	}
 	if baseline == nil && filesAgree(remote, local) && moduleMetadataPatch(f.Manifest, identity).Empty() {
 		// LIVE EQUALS DESIRED with no baseline: see checkDrift's copy.
@@ -944,26 +941,18 @@ func checkModuleDrift(f *folder, identity *api.Module, remote, local map[string]
 // this existed. It reports NO drift rather than guessing: turning every folder
 // that predates the guard into a refusal would be a strange way to start
 // protecting them, and the first push to record a baseline arms it.
-func moduleMetadataDriftOf(baseline *wfdir.InstanceState, identity *api.Module, m *wfdir.Manifest, proposed *wfdir.Manifest) []metadataDrift {
+func moduleMetadataDriftOf(baseline *wfdir.InstanceState, identity *api.Module, m *wfdir.Manifest) []metadataDrift {
 	if baseline == nil {
 		return nil
 	}
 	var out []metadataDrift
 	// The row already holding what the manifest declares is NOT drift, however
 	// far it moved from the baseline: the push would write nothing there (the
-	// patch is empty for that field), so there is nothing to overwrite. This was
-	// the one metadata leg asking only "did it move" — the workflow's asks it of
-	// the patch, which already leaves agreeing fields out. Nor is the row
-	// holding what the proposal being asked about (nil for none) declared.
-	var declared wfdir.Manifest
-	if proposed != nil {
-		declared = *proposed
-	}
-	held := func(value, live string) bool { return value != "" && value == live }
-	if m.Title != "" && baseline.Title != "" && identity.Title != baseline.Title && identity.Title != m.Title && !held(declared.Title, identity.Title) {
+	// patch is empty for that field), so there is nothing to overwrite.
+	if m.Title != "" && baseline.Title != "" && identity.Title != baseline.Title && identity.Title != m.Title {
 		out = append(out, metadataDrift{Field: "title", Baseline: baseline.Title, Remote: identity.Title})
 	}
-	if m.Name != "" && baseline.Name != "" && identity.Name != baseline.Name && identity.Name != m.Name && !held(declared.Name, identity.Name) {
+	if m.Name != "" && baseline.Name != "" && identity.Name != baseline.Name && identity.Name != m.Name {
 		out = append(out, metadataDrift{Field: "package name", Baseline: baseline.Name, Remote: identity.Name})
 	}
 	return out

@@ -1531,14 +1531,17 @@ Full access means "everything your role can do **through a machine**", which is
 not quite everything your role can do. A small set of routes carry `gt.HumanOnly`
 and refuse every machine caller — a PAT included — with a `403` whose body is
 `{"code": "human_required", "error": "…"}` naming what to do instead.
+A few refuse a machine only for what it sends: saving a holder's access
+(`PUT /api/v2/feature/:id/access/:holderKind/:holderID`) takes a PAT that only
+removes.
 
 Three things earn it: **hard delete** (a machine may never make something
 unrecoverable, so `DELETE :id` works and `DELETE :id/purge` does not),
 **changing who can get in** (invites, member removal, role assignment, auto-join
-domains, workspace membership — though *revoking* stays scriptable, because
-rotating a leaked credential at 3am is exactly when a human-only gate makes
-security worse), and **irreversible at organisation scale** (deleting the org,
-cascade execute, billing).
+domains, workspace membership, giving access through that save — though
+*revoking* stays scriptable, because rotating a leaked credential at 3am is
+exactly when a human-only gate makes security worse), and **irreversible at organisation scale**
+(deleting the org, cascade execute, billing).
 
 ⚠️ **This makes the CLI strictly less capable than the app, on purpose, and
 someone will file it as a bug.** The defence is the same one the whole PAT model
@@ -3162,7 +3165,10 @@ why the third one exists:
   production keeps three, and a command acting on one instance touches only its
   own. It is local because drafts are
   per-user — a colleague cloning the repo must not inherit somebody else's
-  baseline.
+  baseline. The drift guard and status decide by it only when the live
+  version is not the one the stack recorded (or it could not be read), or a
+  draft is open, or the row was never published (see **A fresh checkout is not
+  drift**).
 
 Three rules cover the manifest as a whole, in every folder kind — `wf`, `app`
 and `pipeline` share one manifest format:
@@ -3846,6 +3852,18 @@ Four behaviours are deliberate and easy to undo by accident:
   `workflows.base_version_id` does), so which version it forked from is not
   recorded anywhere the CLI can read. The clone says so and records nothing,
   rather than an anchor that could never match.
+
+  **A checkout whose `.ronja/` is behind the stack's recorded version is judged
+  the same way.** `.ronja/state.json` describes only this checkout's own syncs:
+  git and change lists never update it, so after another checkout or a change
+  list deploys the same folder through the same stack, it still names the
+  version before. While live is still the version the stack recorded, no draft
+  of yours is open and the row has been published, the live files stand in for
+  it: `wf`/`app`/`module push`, `sync apply`, `propose` and the status commands
+  hold the folder to that version, the writes assert the live bytes, and the
+  push records a fresh baseline. A publish in Ronja moves the version and is
+  refused as above, and `pull` takes it in. A setting changed in Ronja without
+  a new version is written over by the next deploy, as from a fresh checkout.
 - **`--write-live` on test, and no y/N prompt.** A draft checked out from a live
   workflow inherits its output tables, and a test run writes the live tables
   whatever the workflow's own parameters (a mode, a dry-run switch) say, so
@@ -5019,7 +5037,9 @@ publishes green too. `status` prints the app's URL; open it.
 
 **Your own CSS is a file you import.** `import "./styles.css"` (or a
 `.module.css` for scoped class names) works in any app; the compiler puts the
-CSS after the kit's theme, so your rules win. It is plain CSS: Tailwind
+CSS after the kit's theme, so your rules win, except that a plain `<select>`
+keeps the kit's arrow and right padding unless it has the class
+`appearance-none`. It is plain CSS: Tailwind
 directives such as `@apply` are refused, and resets belong in `@layer base`.
 
 **The app's spec version decides who styles it, and the folder does not own it.**
@@ -9164,10 +9184,11 @@ What it does:
      model tier, a migration's SQL) can still fail a list after the
      approval.
    - an app or workflow **changed in Ronja** since its folder last applied it
-     (in the web app, by the chat's tools, from another clone): a change list
-     never overwrites that, and the refusal names the files changed there.
-     `ronja app pull` (`ronja wf pull`) rewrites the folder from the live
-     version, so commit or copy your edits first, then propose again. A change
+     (in the web app, or by the chat's tools; a deploy of the same folder from
+     another clone is not such a change): a change list never overwrites
+     that, and the refusal names the files changed there. `ronja app pull`
+     (`ronja wf pull`) rewrites the folder from the live version, so commit
+     or copy your edits first, then propose again. A change
      to your own open draft since this checkout's last sync names `discard`
      instead. The refusal never offers `push --force`, which would deploy
      without the approval.
@@ -9291,9 +9312,8 @@ What it does:
    carry the order: the deploy works it out again), one `Draft <app>: <link>` line per
    app Ronja stored a draft of (the app as it will look once the list deploys,
    which the person can open from the change list too), or `Draft <app>:
-   none, because <why>` for an app whose live row the person can open but not
-   change (`--json`: `drafts: [{folderID, title, url, refused}]`), and the
-   next step. While the list has no title or description that step is
+   none, because <why>` for an app that has none (`--json`: `drafts:
+   [{folderID, title, url, refused}]`), and the next step. While the list has no title or description that step is
    describing it, printed as the two commands to paste:
 
    ```
@@ -9424,19 +9444,17 @@ first and refuses any write the person did not see, saying why the deploy
 now plans each refused unit differently ("approved as unchanged, and apply
 would now update it (settings: description)"). A list waits 24 hours.
 
-**What a list deploys is never drift for the folder that proposed it.** The
-deploy runs on the copy, so a workflow, data app or module folder's local
-baseline still describes the server before it. Once the upload is accepted,
-`propose` records what the copy held of each such folder in
-`.ronja/proposed.json` (each file's sha256, the manifest and the baseline it
-was proposed over, the last 5 per instance). The drift guard excuses a server
-that holds what one of those proposals held, as it excuses one that holds the
-local bytes, when all of the server's changes since the folder's baseline match
-that ONE proposal, the live version is still the one this stack last deployed,
-and the folder's baseline is still the one it proposed over: its next sync
-that records a baseline retires every proposal before it. So the agent's next
-edit of the same file proposes and pushes without a pull. The other kinds'
-guards read the anchors the deploy records on the server.
+**What a list deploys is never drift for any copy of the folder.** The deploy
+runs on the copy, so a workflow, data app or module folder's local baseline
+still describes the server before it, but the deploy records the version it
+put live on the server, and while that version is live the drift guard judges
+the folder by it rather than by the local baseline (see **A fresh checkout is
+not drift**). So the agent's next edit of the same file proposes and pushes
+without a pull, from this checkout or any other. Once the upload is accepted,
+`propose` also records what the copy held of each data-app folder in
+`.ronja/proposed.json` (each file's sha256 and the manifest, the last 5 per
+instance): its check for a version someone else published counts a change
+that holds exactly what this folder proposed as its own.
 
 **`ronja sync apply` is the direct deploy, and skips approval.** It and the
 per-folder publish commands are unchanged: CI and people deploying by hand

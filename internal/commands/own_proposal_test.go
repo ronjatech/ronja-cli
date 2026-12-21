@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +10,13 @@ import (
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
 )
 
-// WHAT THIS FOLDER ITSELF PROPOSED IS NEVER DRIFT. Every test here stages the
-// same history: the folder deployed directly, so each workflow, data app and
-// module has a local baseline; it then proposed a change list, and the person
-// approved it, which deployed a COPY of the folder. The folder's baselines
-// still describe the server before the list.
+// WHAT THIS FOLDER ITSELF PROPOSED IS NEVER DRIFT, and a version published in
+// Ronja after it still is. The tests that deploy stage the same history: the
+// folder deployed directly, so each workflow, data app and module has a local
+// baseline; it then proposed a change list, and the person approved it, which
+// deployed a COPY of the folder. The folder's baselines still describe the
+// server before the list; the stack records the list's version. The rest
+// cover the data app's history of what it proposed (.ronja/proposed.json).
 
 // ownFolders are the proposeFixture folders whose drift guard compares a local
 // baseline, and the file each one changes.
@@ -93,6 +94,12 @@ func TestWhatThisFolderProposedIsNotDrift(t *testing.T) {
 	f, dir, _ := proposeAndApprove(t)
 	for _, o := range ownFolders {
 		recorded := wfdir.LoadProposals(filepath.Join(dir, o.path), wfdir.InstanceKey{URL: f.URL(), TenantID: testTenantID})
+		if o.path != "apps/sales-dashboard" {
+			if len(recorded) != 0 {
+				t.Errorf("%s recorded %+v, which nothing reads", o.path, recorded)
+			}
+			continue
+		}
 		if len(recorded) != 1 || recorded[0].ListID != "changelist-1" || recorded[0].Files[o.file] == "" {
 			t.Fatalf("%s recorded %+v, want the list and the hash of %s", o.path, recorded, o.file)
 		}
@@ -119,29 +126,6 @@ func TestWhatThisFolderProposedIsNotDrift(t *testing.T) {
 			if u.Action != string(applyActionUnchanged) {
 				t.Errorf("%s still has %s to write after the apply: the later edits did not land", line.Path, u.Action)
 			}
-		}
-	}
-}
-
-// The negative control: after the list deployed, another checkout of the
-// folder changes the same files and titles. Nothing this folder proposed
-// holds that, so its apply still refuses each of them.
-func TestDriftThisFolderNeverProposedIsStillRefused(t *testing.T) {
-	_, dir, copyDir := proposeAndApprove(t)
-	editOwnFolders(t, copyDir, "colleague")
-	if report, err := applyStack(t, copyDir, "dev"); err != nil || report.Verdict != verdictApplied {
-		t.Fatalf("the colleague's deploy: %v\n%s", err, describeApply(report))
-	}
-	editOwnFolders(t, dir, "later")
-
-	if out, err := runPropose_(t, dir, "--stack", "dev", "--json"); err == nil {
-		t.Fatalf("a proposal over a colleague's deploy planned clean:\n%s", out)
-	}
-	report, _ := applyStack(t, dir, "dev")
-	for _, o := range ownFolders {
-		line := folderLine(t, report, o.path)
-		if line.Verdict != verdictRefused || !strings.Contains(line.Detail, o.file) {
-			t.Errorf("%s: %s %s, want refused naming %s", o.path, line.Verdict, line.Detail, o.file)
 		}
 	}
 }
@@ -200,80 +184,6 @@ func TestRecordProposalKeepsABoundedHistory(t *testing.T) {
 	}
 }
 
-// MODULE, at the guard: the list changed a file, renamed the package and
-// retitled the module, and the folder changes all three again. The negative
-// controls are the same remote with a file and a title nobody here proposed,
-// with the head moved since this stack's deploy, with the proposal made over
-// another baseline, and with the file and the metadata held by two different
-// proposals.
-func TestModuleDriftExcusesWhatThisFolderProposed(t *testing.T) {
-	key := moduleKey()
-	baseline := &wfdir.InstanceState{SourceID: "module-draft", Name: "emab_tracker", Title: "EMAB tracker",
-		Files: map[string]wfdir.FileState{
-			"__init__.py": {SHA256: wfdir.HashString("")},
-			"tracker.py":  {SHA256: wfdir.HashString("x = 1")},
-		}}
-	over := wfdir.BaselineDigest(baseline)
-	proposedFiles := map[string]string{"__init__.py": wfdir.HashString(""), "tracker.py": wfdir.HashString("x = 2")}
-	record := func(t *testing.T, root, listID string, files map[string]string, m *wfdir.Manifest, over string) {
-		t.Helper()
-		raw, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := wfdir.RecordProposal(root, wfdir.Proposal{URL: key.URL, TenantID: key.TenantID, ListID: listID,
-			Files: files, Manifest: raw, Over: over}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	proposedManifest := &wfdir.Manifest{Kind: wfdir.KindModule, Name: "emab_proposed", Title: "EMAB proposed"}
-	newRoot := func(t *testing.T) string {
-		return moduleTestFolder(t, key, wfdir.Binding{ModuleID: "module-1", FeatureID: "collection-1"}, nil)
-	}
-	vouches := headAgreement{Recorded: "modv-2", Current: "modv-2", AnchoredDraft: true}
-	local := map[string]string{"__init__.py": "", "tracker.py": "x = 3"}
-	guard := func(root string, remote map[string]string, title string, head headAgreement) (driftVerdict, error) {
-		f := moduleFolderFor(t, root, key, baseline)
-		f.Manifest.Name, f.Manifest.Title = "emab_later", "EMAB later"
-		identity := &api.Module{ID: "module-1", Name: "emab_proposed", Title: title, Lifecycle: api.LifecycleLive}
-		return checkModuleDrift(f, identity, remote, local, false, head, driftAsk{})
-	}
-	asProposed := map[string]string{"__init__.py": "", "tracker.py": "x = 2"}
-
-	root := newRoot(t)
-	record(t, root, "changelist-1", proposedFiles, proposedManifest, over)
-	verdict, err := guard(root, asProposed, "EMAB proposed", vouches)
-	if err != nil {
-		t.Fatalf("what this folder's own list put there was refused as drift: %v", err)
-	}
-	if verdict.BaselineClean || verdict.Preconditions["tracker.py"] != wfdir.HashString("x = 2") {
-		t.Errorf("verdict = %+v, want an unclean baseline and writes armed on the listing", verdict)
-	}
-	if _, err := guard(root, map[string]string{"__init__.py": "", "tracker.py": "x = colleague"}, "EMAB proposed", vouches); err == nil || !strings.Contains(err.Error(), "tracker.py") {
-		t.Errorf("a file nobody here proposed: %v, want a refusal naming tracker.py", err)
-	}
-	if _, err := guard(root, asProposed, "Colleague title", vouches); err == nil || !strings.Contains(err.Error(), "Colleague title") {
-		t.Errorf("a title nobody here proposed: %v, want a refusal naming it", err)
-	}
-	moved := headAgreement{Recorded: "modv-2", Current: "modv-3", AnchoredDraft: true}
-	if _, err := guard(root, asProposed, "EMAB proposed", moved); err == nil || !strings.Contains(err.Error(), "tracker.py") {
-		t.Errorf("published to since this stack's deploy: %v, want a refusal naming tracker.py", err)
-	}
-
-	otherBaseline := newRoot(t)
-	record(t, otherBaseline, "changelist-1", proposedFiles, proposedManifest, wfdir.HashString("another baseline"))
-	if _, err := guard(otherBaseline, asProposed, "EMAB proposed", vouches); err == nil || !strings.Contains(err.Error(), "tracker.py") {
-		t.Errorf("a proposal made over another baseline: %v, want a refusal naming tracker.py", err)
-	}
-
-	mixed := newRoot(t)
-	record(t, mixed, "changelist-1", proposedFiles, &wfdir.Manifest{Kind: wfdir.KindModule, Name: "emab_tracker", Title: "EMAB tracker"}, over)
-	record(t, mixed, "changelist-2", map[string]string{"__init__.py": wfdir.HashString(""), "tracker.py": wfdir.HashString("x = 1")}, proposedManifest, over)
-	if _, err := guard(mixed, asProposed, "EMAB proposed", vouches); err == nil || !strings.Contains(err.Error(), "tracker.py") {
-		t.Errorf("one list holds the file and another the metadata: %v, want a refusal", err)
-	}
-}
-
 // A proposed.json that does not parse is no history: it excuses nothing, and
 // the next proposal replaces it.
 func TestACorruptProposalHistoryExcusesNothing(t *testing.T) {
@@ -294,19 +204,16 @@ func TestACorruptProposalHistoryExcusesNothing(t *testing.T) {
 	}
 }
 
-// colleagueCheckout is a colleague's git checkout of dir as it stands: every
-// folder's committed files, and no .ronja/.
-func colleagueCheckout(t *testing.T, dir string) string {
-	t.Helper()
-	found, err := discoverFolders(dir)
-	if err != nil {
-		t.Fatal(err)
+// Guards against strict decoding (DisallowUnknownFields): an older CLI's file
+// carries keys this one no longer has.
+func TestAProposalAnOlderCLIRecordedStillLoads(t *testing.T) {
+	root := t.TempDir()
+	key := wfdir.InstanceKey{URL: "https://a.example", TenantID: "t1"}
+	writeLocal(t, root, ".ronja/"+wfdir.ProposedFileName,
+		`{"proposals": [{"url": "https://a.example", "tenantID": "t1", "listID": "changelist-1", "files": {"main.py": "abc"}, "over": "def"}]}`)
+	if got := wfdir.LoadProposals(root, key); len(got) != 1 || got[0].Files["main.py"] != "abc" {
+		t.Fatalf("an older history loaded %+v, want its one proposal", got)
 	}
-	archive, _, err := packProposal(dir, found, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return unpackCopy(t, archive)
 }
 
 // proposeAndDeploy proposes dir and deploys the list's copy, as the person's
@@ -319,14 +226,6 @@ func proposeAndDeploy(t *testing.T, f *fakeImportInstance, dir string) {
 	deployCopy(t, f.changeLists.proposals[len(f.changeLists.proposals)-1].archive)
 }
 
-// applied deploys dir directly and fails the test unless it applied.
-func applied(t *testing.T, dir, what string) {
-	t.Helper()
-	if report, err := applyStack(t, dir, "dev"); err != nil || report.Verdict != verdictApplied {
-		t.Fatalf("%s: %v\n%s", what, err, describeApply(report))
-	}
-}
-
 const salesReport = "workflows/sales-report"
 
 func editLine(t *testing.T, root, file, line string) {
@@ -334,48 +233,10 @@ func editLine(t *testing.T, root, file, line string) {
 	writeLocal(t, root, file, readFile(t, root, file)+"\n# "+line+"\n")
 }
 
-// B1, the propose-only flow, where the baseline never moves. L1 deletes a
-// file, L2 restores it, and a colleague deletes it again and deploys. L1
-// holds the deletion and L2 the rest of what is live, but no ONE list holds
-// both, so the agent's next proposal is refused naming the file.
-func TestAnOlderListNeverExcusesAColleaguesDeletion(t *testing.T) {
-	f, dir := proposeFixture(t)
-	wf := filepath.Join(dir, salesReport)
-	writeLocal(t, wf, "extra.py", "X = 1\n")
-	if report, err := applyStack(t, dir, "dev", "--allow-create"); err != nil || report.Verdict != verdictApplied {
-		t.Fatalf("the direct deploy: %v\n%s", err, describeApply(report))
-	}
-
-	if err := os.Remove(filepath.Join(wf, "extra.py")); err != nil {
-		t.Fatal(err)
-	}
-	editLine(t, wf, "main.py", "l1")
-	proposeAndDeploy(t, f, dir)
-
-	writeLocal(t, wf, "extra.py", "X = 1\n")
-	editLine(t, wf, "main.py", "l2")
-	if out, err := runPropose_(t, dir, "--stack", "dev", "--json"); err != nil {
-		t.Fatalf("propose L2: %v\n%s", err, out)
-	}
-	l2 := deployCopy(t, f.changeLists.proposals[len(f.changeLists.proposals)-1].archive)
-
-	if err := os.Remove(filepath.Join(l2, salesReport, "extra.py")); err != nil {
-		t.Fatal(err)
-	}
-	applied(t, l2, "the colleague's deploy")
-
-	editLine(t, wf, "main.py", "l3")
-	out, err := runPropose_(t, dir, "--stack", "dev", "--json")
-	if err == nil || !strings.Contains(err.Error(), "extra.py") {
-		t.Fatalf("the agent's L3 over a colleague's deletion: %v\n%s, want a refusal naming extra.py", err, out)
-	}
-}
-
-// The head-moved control: L1 and L2 deploy, then a colleague rolls the
-// workflow back to L1's bytes in Ronja. Live now holds exactly what L1 held,
-// over the same baseline, and only the head can tell: it moved past the
-// version this stack deployed.
-func TestAListCountsOnlyWhileTheHeadIsThisStacksDeploy(t *testing.T) {
+// L1 and L2 deploy, then a colleague publishes L1's bytes back in Ronja: the
+// version moved past the one this stack recorded, so the next proposal is
+// refused naming main.py.
+func TestARollbackPublishedInRonjaAfterAListDeployedIsRefused(t *testing.T) {
 	f, dir, l1 := proposeAndApprove(t)
 	wf := filepath.Join(dir, salesReport)
 	editLine(t, wf, "main.py", "l2")
@@ -403,88 +264,5 @@ func TestAListCountsOnlyWhileTheHeadIsThisStacksDeploy(t *testing.T) {
 	out, err := runPropose_(t, dir, "--stack", "dev", "--json")
 	if err == nil || !strings.Contains(err.Error(), "main.py") {
 		t.Fatalf("a rollback published in Ronja to L1's bytes: %v\n%s, want a refusal naming main.py", err, out)
-	}
-}
-
-// Every proposal records the baseline the guard held, read the same way the
-// guard reads it: two proposals over one baseline both count, and the push
-// that records a new baseline retires both.
-func TestAListIsOverTheBaselineTheGuardHolds(t *testing.T) {
-	f, dir, _ := proposeAndApprove(t)
-	editOwnFolders(t, dir, "later")
-	if out, err := runPropose_(t, dir, "--stack", "dev", "--json"); err != nil {
-		t.Fatalf("the second proposal: %v\n%s", err, out)
-	}
-	key := wfdir.InstanceKey{URL: f.URL(), TenantID: testTenantID}
-	digest := func(root string) string {
-		t.Helper()
-		state, err := wfdir.LoadState(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return wfdir.BaselineDigest(state.For(wfdir.BaselineKey{Key: key, Stack: "dev"}))
-	}
-	before := map[string]string{}
-	for _, o := range ownFolders {
-		root := filepath.Join(dir, o.path)
-		before[o.path] = digest(root)
-		recorded := wfdir.LoadProposals(root, key)
-		if len(recorded) != 2 || before[o.path] == "" {
-			t.Fatalf("%s recorded %d proposals over %q, want 2 over its baseline", o.path, len(recorded), before[o.path])
-		}
-		for _, p := range recorded {
-			if p.Over != before[o.path] {
-				t.Errorf("%s: %s is over %s, want the baseline %s", o.path, p.ListID, p.Over, before[o.path])
-			}
-		}
-	}
-	applied(t, dir, "the folder's own apply over its approved list")
-	for _, o := range ownFolders {
-		if after := digest(filepath.Join(dir, o.path)); after == before[o.path] {
-			t.Errorf("%s: the apply recorded no new baseline, so its proposals still count", o.path)
-		}
-	}
-}
-
-// The code review's case: L1 never held extra.py. The folder then pushes it
-// directly, which records a new baseline, and a colleague deletes it from a
-// fresh checkout. L1 still holds what live holds, and the head is the
-// colleague's deploy, but L1 was proposed over a baseline this folder has
-// moved past.
-func TestAListOverAnOlderBaselineNeverExcusesADeletion(t *testing.T) {
-	_, dir, _ := proposeAndApprove(t)
-	wf := filepath.Join(dir, salesReport)
-	writeLocal(t, wf, "extra.py", "X = 1\n")
-	applied(t, dir, "the folder's direct push of extra.py")
-
-	colleague := colleagueCheckout(t, dir)
-	if err := os.Remove(filepath.Join(colleague, salesReport, "extra.py")); err != nil {
-		t.Fatal(err)
-	}
-	applied(t, colleague, "the colleague's deploy")
-
-	editLine(t, wf, "main.py", "later")
-	report, _ := applyStack(t, dir, "dev")
-	if line := folderLine(t, report, salesReport); line.Verdict != verdictRefused || !strings.Contains(line.Detail, "extra.py") {
-		t.Errorf("%s: %s %s, want refused naming extra.py", salesReport, line.Verdict, line.Detail)
-	}
-}
-
-// The rollback: L1 deploys, the folder pushes a later main.py directly, and
-// a colleague rolls it back to L1's bytes from a fresh checkout.
-func TestAListOverAnOlderBaselineNeverExcusesARollback(t *testing.T) {
-	_, dir, l1 := proposeAndApprove(t)
-	wf := filepath.Join(dir, salesReport)
-	editLine(t, wf, "main.py", "direct")
-	applied(t, dir, "the folder's direct push")
-
-	colleague := colleagueCheckout(t, dir)
-	writeLocal(t, filepath.Join(colleague, salesReport), "main.py", readFile(t, l1, salesReport, "main.py"))
-	applied(t, colleague, "the colleague's rollback")
-
-	editLine(t, wf, "main.py", "later")
-	report, _ := applyStack(t, dir, "dev")
-	if line := folderLine(t, report, salesReport); line.Verdict != verdictRefused || !strings.Contains(line.Detail, "main.py") {
-		t.Errorf("%s: %s %s, want refused naming main.py", salesReport, line.Verdict, line.Detail)
 	}
 }

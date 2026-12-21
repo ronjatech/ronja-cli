@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/ronjatech/ronja-cli/internal/api"
 	"github.com/ronjatech/ronja-cli/internal/wfdir"
@@ -65,9 +67,23 @@ type headAgreement struct {
 	// which a vouched push would overwrite without ever comparing anything. That
 	// draft falls through to the ordinary refusal.
 	AnchoredDraft bool
+	// OnLive reports that no row of ours was open, so this push checks a draft
+	// out of the live row: the first of AnchoredDraft's two shapes, and not a
+	// never-published row.
+	OnLive bool
 	// Unread is the read of Current that failed, nil when it was not made or
 	// answered.
 	Unread error
+}
+
+// LiveIsRecorded reports that the live version is still the one the stack
+// recorded and the push writes a fresh copy of it. The live files then stand
+// in for this checkout's private record (.ronja/state.json), which describes
+// only this checkout's own syncs: a deploy of the same folder from another
+// copy (another checkout, or a change list) is not a change made in Ronja, and
+// a publish in Ronja moves the version.
+func (h headAgreement) LiveIsRecorded() bool {
+	return h.OnLive && h.Recorded != "" && h.Recorded == h.Current
 }
 
 // Vouches reports that this folder may be held to the head pointer instead of a
@@ -105,8 +121,8 @@ func dataAppHeadReader(client *api.Client) headReader  { return client.DataAppHe
 // guard it had before. The alternative — failing the push — would make a
 // transient 5xx on a listing route the reason a deploy stopped, for a check
 // whose absence is simply the older, stricter behaviour.
-func readHeadAgreement(ctx context.Context, read headReader, f *folder, resourceID string, anchoredDraft bool) headAgreement {
-	h, err := askHeadAgreement(ctx, read, f, resourceID, anchoredDraft)
+func readHeadAgreement(ctx context.Context, read headReader, f *folder, resourceID string, anchoredDraft, onLive bool) headAgreement {
+	h, err := askHeadAgreement(ctx, read, f, resourceID, anchoredDraft, onLive)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "  Note: could not read the version history of %s (%v) — falling back to the local sync baseline.\n",
 			resourceID, err)
@@ -117,8 +133,8 @@ func readHeadAgreement(ctx context.Context, read headReader, f *folder, resource
 // askHeadAgreement is readHeadAgreement for a preview, which reports a failed
 // read rather than falling back: the fallback refuses for want of a recorded
 // version, naming a remedy the folder does not need.
-func askHeadAgreement(ctx context.Context, read headReader, f *folder, resourceID string, anchoredDraft bool) (headAgreement, error) {
-	h := headAgreement{Recorded: f.headVersion(), AnchoredDraft: anchoredDraft}
+func askHeadAgreement(ctx context.Context, read headReader, f *folder, resourceID string, anchoredDraft, onLive bool) (headAgreement, error) {
+	h := headAgreement{Recorded: f.headVersion(), AnchoredDraft: anchoredDraft, OnLive: onLive}
 	if f.Stack == "" || resourceID == "" {
 		return h, nil
 	}
@@ -129,6 +145,51 @@ func askHeadAgreement(ctx context.Context, read headReader, f *folder, resourceI
 	}
 	h.Current = current
 	return h, nil
+}
+
+// liveIsRecorded is LiveIsRecorded for a status, asked of a live row with no
+// draft of ours open.
+func (f *folder) liveIsRecorded(ctx context.Context, read headReader, liveID string) (bool, error) {
+	if f.State.For(f.Baseline()) == nil || f.headVersion() == "" {
+		return false, nil
+	}
+	h, err := askHeadAgreement(ctx, read, f, liveID, true, true)
+	return h.LiveIsRecorded(), err
+}
+
+// notTakenIn is the files a push the live listing stands in for puts this
+// folder's older copy back over: live moved from the private record, and the
+// folder still holds the record's bytes there, or lacks a file live has, as
+// the record does. drift is live against the record, less the files live and
+// the folder agree on. A file the folder changed on top is not named: nothing
+// that compares two sides can tell "merged, then edited" from "never merged".
+func (f *folder) notTakenIn(drift wfdir.Diff, local map[string]string) []string {
+	record := f.State.For(f.Baseline()).Hashes()
+	from, to := f.Codec, f.baselineCodec()
+	var out []string
+	for _, path := range slices.Concat(drift.Added, drift.Modified, drift.Deleted) {
+		want, recorded := record[path]
+		mine, held := local[path]
+		if recorded == held && (!held || contentHash(to.toDisk(from.toWire(mine))) == want) {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// noteNotTakenIn names notTakenIn's files once, where the push acts on them.
+func noteNotTakenIn(paths []string) {
+	if len(paths) > 0 {
+		fmt.Fprintf(os.Stderr, "  Note: %s changed in Ronja by a deploy from another checkout since this checkout last synced; this push puts this checkout's older copy back — `git pull` first to keep them.\n",
+			strings.Join(paths, ", "))
+	}
+}
+
+// noteRecordUnread is a status's note when liveIsRecorded could not read the
+// current version.
+func noteRecordUnread(note func(string, ...any), liveID string, err error) {
+	note("could not read the version history of %s (%v) — drift below is against this checkout's last sync, which a deploy of this folder from another copy leaves behind", liveID, err)
 }
 
 // anchorAfterPush records the live version this folder now sits on, and

@@ -70,22 +70,3 @@ func appSettingsDriftOf(baseline *wfdir.InstanceState, row *api.DataApp, patch a
 	}
 	return out
 }
-
-// withoutProposedAppSettings is patch less every setting the row already holds
-// as the change list m (nil for none) declared it; see withoutProposedFields.
-func withoutProposedAppSettings(patch api.DataAppPatch, row *api.DataApp, m *wfdir.Manifest) api.DataAppPatch {
-	if m == nil {
-		return patch
-	}
-	held := appSettingsPatch(m, row)
-	if m.Description != nil && held.Description == nil {
-		patch.Description = nil
-	}
-	if m.ServerDataOnly != nil && held.ServerDataOnly == nil {
-		patch.ServerDataOnly = nil
-	}
-	if m.AllowedFolders != nil && held.AllowedFolders == nil {
-		patch.AllowedFolders = nil
-	}
-	return patch
-}

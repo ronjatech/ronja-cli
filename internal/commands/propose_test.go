@@ -776,7 +776,7 @@ func TestProposeSaysToRetryWhenTheInstanceIsBusy(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "nothing was proposed") || !strings.Contains(err.Error(), "again") {
 		t.Fatalf("propose: %v\n%s", err, out)
 	}
-	for _, folder := range []string{"workflows/sales-report"} {
+	for _, folder := range []string{"apps/sales-dashboard"} {
 		if _, statErr := os.Stat(filepath.Join(dir, folder, ".ronja", "proposed.json")); statErr == nil {
 			t.Errorf("%s recorded a proposal that was never made", folder)
 		}

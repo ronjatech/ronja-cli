@@ -108,9 +108,14 @@ func dataAppStatusReportAt(ctx context.Context, root string, resolved *config.Re
 	if err != nil {
 		return nil, err
 	}
+	report.Remote, report.AppURL = appRemoteStatus(ctx, resolved, f)
 	baseline := f.State.For(f.Baseline())
-	report.Local = wfdir.DiffHashes(enumeration.Files, baseline.Hashes())
-	report.Rebound = f.reboundSinceBaseline()
+	record, live := baseline.Hashes(), map[string]string(nil)
+	if report.Remote != nil && report.Remote.standsIn != nil {
+		record, live = report.Remote.standsIn, report.Remote.standsIn
+	}
+	report.Local = wfdir.DiffHashes(enumeration.Files, record)
+	report.Rebound = f.reboundSinceBaseline(live)
 	report.Skipped = enumeration.Skipped
 	if baseline != nil {
 		report.Baseline = &baselineReport{
@@ -119,8 +124,6 @@ func dataAppStatusReportAt(ctx context.Context, root string, resolved *config.Re
 			UpdatedAt:       baseline.BaselineUpdatedAt,
 		}
 	}
-
-	report.Remote, report.AppURL = appRemoteStatus(ctx, resolved, f)
 	if report.Remote != nil {
 		report.Rebound = append(report.Rebound, report.Remote.rebound...)
 	}
@@ -175,9 +178,10 @@ type appStatusReport struct {
 // it is fine" are different states. Problem is the one field a caller should
 // branch on: it is set whenever the binding cannot be used as it stands.
 type appRemoteReport struct {
-	// rebound is remoteReport.rebound for a data app.
-	rebound []reboundAlias
-	Checked bool `json:"checked"`
+	// rebound and standsIn are remoteReport's, for a data app.
+	rebound  []reboundAlias
+	standsIn map[string]string
+	Checked  bool `json:"checked"`
 	// NotCheckedReason is why the remote half was not looked at. Deliberately
 	// NOT called "skipped": appStatusReport.Skipped already means "a local file
 	// that will never be synced", and one JSON document using one word for two
@@ -347,7 +351,17 @@ func appRemoteStatus(ctx context.Context, resolved *config.Resolved, f *folder) 
 	out.ComparedAgainst = &comparedReport{ID: row.ID, Lifecycle: row.Lifecycle}
 	out.SQLSemanticsNotice = sqlSemanticsNotice(sqlSemanticsSubject(row.Name, row.ID), row.SQLSemantics)
 	baseline := f.State.For(f.Baseline())
-	drift := wfdir.DiffHashes(hashAppFiles(f.baselineCodec(), files), baseline.Hashes())
+	record := baseline.Hashes()
+	if target.Row() == nil && target.App.Lifecycle == api.LifecycleLive {
+		recorded, err := f.liveIsRecorded(ctx, dataAppHeadReader(client), target.App.ID)
+		if err != nil {
+			noteRecordUnread(out.note, target.App.ID, err)
+		}
+		if recorded {
+			record, out.standsIn = hashAppFiles(f.baselineCodec(), files), hashAppFiles(f.Codec, files)
+		}
+	}
+	drift := wfdir.DiffHashes(hashAppFiles(f.baselineCodec(), files), record)
 	out.Drift = &drift
 	out.rebound = f.unrecordedRebind(out.Drift, appContentByPath(f.Codec, files))
 	// Reported only for a folder that manages the allowlists: for one that does

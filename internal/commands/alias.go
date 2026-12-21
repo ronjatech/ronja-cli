@@ -182,7 +182,11 @@ func (r reboundAlias) describe() string {
 //
 // The folder's files are read only when a binding did change; one that cannot
 // be read keeps every changed binding, since nothing then shows it unused.
-func (f *folder) reboundSinceBaseline() []reboundAlias {
+//
+// live is the live listing when it stands in for the baseline
+// (remoteReport.standsIn), else nil: only a file the push would write then
+// counts, since a binding live already holds is no rebind.
+func (f *folder) reboundSinceBaseline(live map[string]string) []reboundAlias {
 	b := f.State.For(f.Baseline())
 	if b == nil || b.AliasesUnrecorded() {
 		return nil
@@ -209,6 +213,9 @@ func (f *folder) reboundSinceBaseline() []reboundAlias {
 	files, _, err := readLocalFiles(f.Root, f.Kind)
 	if err != nil {
 		return changed
+	}
+	if live != nil {
+		maps.DeleteFunc(files, func(path, content string) bool { return contentHash(content) == live[path] })
 	}
 	used := aliasesUsedInFiles(f.Manifest, files)
 	return slices.DeleteFunc(changed, func(r reboundAlias) bool { return !used[aliasKey{kind: r.Kind, name: r.Alias}] })

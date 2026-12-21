@@ -166,7 +166,7 @@ func compareWorkflowLive(ctx context.Context, f *folder, client *api.Client, loc
 	}
 	head := headAgreement{}
 	if ask.asPush {
-		if head, err = askHeadAgreement(ctx, workflowHeadReader(client), f, row.ID, anchored); err != nil {
+		if head, err = askHeadAgreement(ctx, workflowHeadReader(client), f, row.ID, anchored, c.live && c.draft == nil); err != nil {
 			return liveCompared{}, fmt.Errorf("could not read the version history of %s: %w", row.ID, err)
 		}
 	}
@@ -234,7 +234,7 @@ func compareAppLive(ctx context.Context, f *folder, client *api.Client, local ma
 	c.checked = true
 	if ask.asPush {
 		history := newAppHistory(ctx, client, row.ID, f.Codec)
-		if head, err = askHeadAgreement(ctx, history.head, f, row.ID, anchored); err != nil {
+		if head, err = askHeadAgreement(ctx, history.head, f, row.ID, anchored, c.live && c.draft == nil); err != nil {
 			return liveCompared{}, fmt.Errorf("could not read the version history of %s: %w", row.ID, err)
 		}
 		vouches = appTitleHeadVouches(row, targetID, head)
@@ -313,7 +313,7 @@ func compareModuleLive(ctx context.Context, f *folder, client *api.Client, local
 	}
 	head := headAgreement{}
 	if ask.asPush {
-		if head, err = askHeadAgreement(ctx, moduleHeadReader(client), f, row.IdentityID(), anchored); err != nil {
+		if head, err = askHeadAgreement(ctx, moduleHeadReader(client), f, row.IdentityID(), anchored, c.live && c.draft == nil); err != nil {
 			return liveCompared{}, fmt.Errorf("could not read the version history of %s: %w", row.IdentityID(), err)
 		}
 	}
@@ -348,11 +348,11 @@ func liveHoldsFolder(ctx context.Context, f *folder) (bool, error) {
 // apply`'s push asks them, so a dry run refuses exactly what the apply would.
 //
 // Under `ronja propose` (deployedAsCopy) a folder with a local baseline is
-// asked twice: as itself, since a deploy of the copy would overwrite what this
-// checkout knows changed on live since its last sync (a recorded version can
-// vouch past it), and its refusal names the files; then as the copy the deploy
-// runs on, which has no local baseline and so refuses what this checkout's
-// push would not.
+// asked twice: as itself, where live does not stand in for this checkout's
+// record (a never-published row, or an open draft: headAgreement.OnLive is
+// false), so a change there this checkout knows of is refused, naming the
+// files; then as the copy the deploy runs on, which has no local baseline and
+// so refuses what this checkout's push would not.
 func compareWithLive(ctx context.Context, f *folder, guard bool) (liveCompared, error) {
 	local, _, err := readLocalFiles(f.Root, f.Kind)
 	if err != nil {
@@ -375,7 +375,7 @@ func compareWithLive(ctx context.Context, f *folder, guard bool) (liveCompared, 
 }
 
 // withoutLocalBaseline is f as a copy of its files would open: no .ronja/,
-// so no local baseline and no recorded proposals.
+// so no local baseline.
 func (f *folder) withoutLocalBaseline() *folder {
 	g := *f
 	g.State = &wfdir.State{}

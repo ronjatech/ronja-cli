@@ -124,6 +124,9 @@ func moduleStatusReportAt(ctx context.Context, root string, resolved *config.Res
 	report.InertDependencies = f.Manifest.AliasNames()
 
 	report.Remote = moduleRemoteStatus(ctx, resolved, f)
+	if live := report.Remote.standsIn; live != nil {
+		report.Local = wfdir.DiffHashes(enumeration.Files, live)
+	}
 	return report, nil
 }
 
@@ -221,6 +224,8 @@ type moduleRemoteReport struct {
 	// for the reason that one gives. Additive: `module status` reads nothing from
 	// it and `ronja sync status` reads it as "could not tell".
 	TargetUnknown bool `json:"targetUnknown,omitempty"`
+	// standsIn is remoteReport.standsIn for a module.
+	standsIn map[string]string
 }
 
 // reasonNoModuleYet is this loop's reasonNoWorkflowYet: the folder is bound here
@@ -330,7 +335,18 @@ func moduleRemoteStatus(ctx context.Context, resolved *config.Resolved, f *folde
 	out.ComparedAgainst = &comparedReport{ID: target.ID, Lifecycle: target.Lifecycle}
 	out.SQLSemanticsNotice = sqlSemanticsNotice(sqlSemanticsSubject(target.Title, target.ID), target.SQLSemantics)
 	baseline := f.State.For(f.Baseline())
-	drift := wfdir.DiffHashes(hashModuleFiles(files), baseline.Hashes())
+	record := baseline.Hashes()
+	if target == mod && mod.Lifecycle == api.LifecycleLive && !out.TargetUnknown {
+		recorded, err := f.liveIsRecorded(ctx, moduleHeadReader(client), mod.IdentityID())
+		if err != nil {
+			noteRecordUnread(out.note, mod.IdentityID(), err)
+		}
+		if recorded {
+			record = hashModuleFiles(files)
+			out.standsIn = record
+		}
+	}
+	drift := wfdir.DiffHashes(hashModuleFiles(files), record)
 	out.Drift = &drift
 
 	// The metadata a push would change. Compared against the LIVE row, because
